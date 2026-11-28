@@ -65,8 +65,8 @@ from control_plane_kit_interpreters.docker.authority import (
 )
 from control_plane_kit_interpreters.docker.configuration import (
     ConfigurationAttempt, ConfigurationMaterialConflict, ConfigurationObservationUnknown,
-    _installation_receipt, installed_configuration_matches, stage_configuration,
-    secret_installation_evidence,
+    _container_incarnation_fingerprint, _installation_receipt, installed_configuration_matches, stage_configuration,
+    retained_configuration_mounts, secret_installation_evidence,
 )
 from control_plane_kit_interpreters.docker.configuration_cleanup import (
     cleanup_configuration, refused_cleanup_authority,
@@ -658,6 +658,11 @@ class DockerRuntimeInterpreter:
         authority_delivery = _authority_delivery_material(request, self.client)
         reconcile = type(request.operation) is ReconcileNode
         same_installation = False
+        predecessor = request.retained_image_predecessor
+        retained_mounts = None
+        if predecessor is not None and inspection is None:
+            raise _DockerInterpreterPreconditionError(
+                "docker.replacement-predecessor-conflict", "The approved predecessor is absent")
         if inspection is not None:
             if inspection.container_id is None:
                 raise ConfigurationObservationUnknown()
@@ -669,7 +674,28 @@ class DockerRuntimeInterpreter:
             same_installation = (_fingerprint_matches(inspection.labels, labels)
                 and (attempt.correlation is None or inspection.labels.get(
                     f"{_LABEL_PREFIX}.configuration.selection") == attempt.selection_fingerprint))
-            if not reconcile:
+            if predecessor is not None:
+                prior = replace(material, reference=predecessor.prior_reference,
+                    product=replace(material.product, identity=predecessor.prior_reference.identity,
+                        image=replace(material.product.image, digest=predecessor.prior_image_digest)))
+                prior_labels = _node_labels(request, prior)
+                stable_labels = ("product", "descriptor", "image", "fingerprint", "material-profile")
+                if (not inspection.running
+                        or inspection.labels.get(f"{_LABEL_PREFIX}.configuration.selection") != attempt.selection_fingerprint
+                        or _container_incarnation_fingerprint(inspection.container_id)
+                        != predecessor.current_realization_fingerprint or any(
+                            inspection.labels.get(f"{_LABEL_PREFIX}.{key}") != prior_labels[f"{_LABEL_PREFIX}.{key}"]
+                            for key in stable_labels)):
+                    raise _DockerInterpreterPreconditionError("docker.replacement-predecessor-conflict",
+                        "The installed container does not match the approved predecessor")
+                prior_reference = prior.product.image.execution_reference
+                prior_image = self.client.inspect_image(prior_reference)
+                if (prior_image is None or prior_image.image_id != inspection.image_id
+                        or not matches_image_reference(prior_reference, prior_image.repo_digests)):
+                    raise _DockerInterpreterPreconditionError("docker.container-image-conflict",
+                        "The installed image does not match the approved predecessor")
+                retained_mounts = retained_configuration_mounts(self.client, request, inspection.container_id)
+            elif not reconcile:
                 _require_node_container_correlation(inspection, labels, network_name)
             elif request.authority_deliveries and not same_installation:
                 # Neither labels nor a new allocation supplies the missing pinned
@@ -678,6 +704,9 @@ class DockerRuntimeInterpreter:
 
         secrets = _resolve_product_secret_deliveries(material, request,
             self.authorized_secret_resolver, self.secret_resolver)
+        if predecessor is not None and attempt.secret_correlation is not None:
+            prior_uid = self._preflight_secret_files(request, prior, secrets, prior_image)
+            self._verify_secret_recipient(request, prior, secrets, prior_uid, prior_image, inspection.container_id)
         auth_config = _image_pull_auth_config(material, request,
             self.authorized_secret_resolver, self.image_pull_credentials)
         admitted_image = self._admit_start_node_image(material, auth_config)
@@ -691,10 +720,14 @@ class DockerRuntimeInterpreter:
         else:
             _require_runtime_owner(network.labels, runtime_labels, "network")
 
-        mounts = (stage_configuration(self.client, request, attempt) if attempt.correlation is not None
-            else tuple(DockerSdkConfigurationMount(artifact,
+        if retained_mounts is not None:
+            mounts = retained_mounts
+        elif attempt.correlation is not None:
+            mounts = stage_configuration(self.client, request, attempt)
+        else:
+            mounts = tuple(DockerSdkConfigurationMount(artifact,
                 _volume_name(request, material.node_id, artifact.artifact_id))
-                for artifact in material.product.runtime_contract.configuration_artifacts))
+                for artifact in material.product.runtime_contract.configuration_artifacts)
         if inspection is not None and same_installation:
             attempt.container_id = inspection.container_id
             attempt.secret_staged_indices = list(range(len(secrets.files)))
@@ -718,6 +751,10 @@ class DockerRuntimeInterpreter:
             if inspection is not None:
                 # Fresh exact-ID evidence must still equal the admitted old
                 # container before its destructive call; never remove by name.
+                if predecessor is not None:
+                    retained_configuration_mounts(self.client, request, inspection.container_id)
+                    if attempt.secret_correlation is not None:
+                        self._verify_secret_recipient(request, prior, secrets, prior_uid, prior_image, inspection.container_id)
                 current = self.client.inspect_container(inspection.container_id)
                 if current != inspection:
                     raise ConfigurationObservationUnknown()
@@ -753,13 +790,7 @@ class DockerRuntimeInterpreter:
         _require_node_container_authority(observed, authority_delivery, self.client, final=True)
         installed_configuration_matches(self.client, attempt.container_id, mounts)
         if attempt.secret_correlation is not None:
-            secret_mounts = tuple(DockerSdkSecretMount(secret.target_path,
-                _secret_volume_name(request, material.node_id, secret, owner_uid=owner_uid))
-                for secret in secrets.files)
-            self.client.verify_secret_recipient(attempt.container_id,
-                expected_environment=secrets.environment, mounts=secret_mounts,
-                expected_files=secrets.files, admitted_image=admitted_image,
-                owner_uid=attempt.file_owner_uid)
+            self._verify_secret_recipient(request, material, secrets, owner_uid, admitted_image, attempt.container_id)
         private_host = _private_host_for_runtime(request, material, observed)
         if len(private_host) > max(64, len(material.node_id)):
             raise ConfigurationObservationUnknown()
@@ -1404,6 +1435,14 @@ class DockerRuntimeInterpreter:
                 )
         return inspection
 
+    def _verify_secret_recipient(self, request, material, secrets, owner_uid, image, container_id):
+        mounts = tuple(DockerSdkSecretMount(secret.target_path,
+            _secret_volume_name(request, material.node_id, secret, owner_uid=owner_uid))
+            for secret in secrets.files)
+        self.client.verify_secret_recipient(container_id,
+            expected_environment=secrets.environment, mounts=mounts, expected_files=secrets.files,
+            admitted_image=image, owner_uid=owner_uid if secrets.files else None)
+
     def _preflight_secret_files(
         self,
         request: RuntimeEffectRequest,
@@ -1586,6 +1625,9 @@ class DockerRuntimeInterpreter:
                 attempt.secret_attempted_indices.append(index)
             inspection = self.client.inspect_volume(volume_name)
             if inspection is None:
+                if (request.retained_image_predecessor is not None and attempt is not None
+                        and volume_name in attempt.retained_mounts):
+                    raise ConfigurationObservationUnknown()
                 if attempt is not None:
                     attempt.unknown_created_resource = True
                 self.client.create_volume(name=volume_name, labels=volume_labels)

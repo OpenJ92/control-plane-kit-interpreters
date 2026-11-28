@@ -34,3 +34,13 @@ COPY tests ./tests
 COPY source_tests ./source_tests
 
 CMD ["python", "-m", "unittest", "discover", "-s", "tests", "-v"]
+
+# One dependency selection for package tests, clean import and the SDK controller.
+FROM test AS test-local-core
+COPY --from=cpk-selected-core /pyproject.toml /README.md /tmp/control-plane-kit-core/
+COPY --from=cpk-selected-core /src /tmp/control-plane-kit-core/src
+COPY --from=cpk-selected-core /tests /tmp/control-plane-kit-core/tests
+RUN python -m pip install --no-deps /tmp/control-plane-kit-core
+
+# Preserve the ordinary pinned test image for an unqualified Docker build.
+FROM test AS default-test

@@ -3,6 +3,18 @@ Maintain this document alongside its source files. When source or relevant impor
 
 # Exact configuration replacement (I177-B2)
 
+## Image-only replacement with retained runtime access
+
+For a configured ReconcileNode carrying a retained-image predecessor, Docker
+requires a running container whose ID matches the installation receipt and whose
+product, descriptor, material fingerprint and image match the approved old node.
+The local image must resolve to the digest and actual image ID of that container.
+The existing network, effective socket mount and supplementary group checks also
+apply. Docker performs these checks before staging new material. It re-inspects the
+old container by ID immediately before removal and verifies the new installation
+before issuing its receipt. A missing predecessor or replay against the successor
+fails admission. Operations supplies the approved pair and the original receipt.
+
 ## Shared installation receipts (I186)
 
 The final configured Start/Reconcile seam now emits Core's
@@ -57,3 +69,16 @@ The first source run37871664983 collected 437 methods and exposed an implementat
 The existing real configuration witness now uses actual SDK create, records its returned ID, starts by ID and inspects installed selected files on that ID. A temporary additive _container_create_kwargs override calls the real builder and preserves the existing read-only root, dropped capabilities, DAC override and no-new-privileges settings. It simulates no ID, create/start/readback or lifecycle logic. Network none preserves the disconnected reader; the override is restored immediately. Numeric 0444, read-only/EROFS, independent content checks and exact fixture cleanup remain.
 
 This proves the real SDK creation-to-installed chain, not a complete real-engine runtime replacement or final G rollout. Runtime phase/fault semantics use the real interpreter and SDK over the fake provider. Readiness is a separate planned observation; installation is not readiness. Retrospective configuration observation remains unsupported. Full source acceptance requires the unchanged owning gate and independent review.
+
+For an approved image-only successor, Docker reads the predecessor by immutable ID.
+Its allocation-selection label and named configuration volumes must match the
+request. Docker inspects each mounted file through the predecessor, including
+its path, volume subpath, read-only mode, file mode and digest. Selected secrets
+also require a private readback from that image and recipient. Docker repeats these
+checks before removing the predecessor by ID. This path only reuses configuration
+volumes. Missing or drifted material leaves the predecessor in place. Docker does
+not provide a transaction across final inspection and removal.
+
+The local-Core test image installs the selected Core source once. Package tests,
+the clean import and the real Docker SDK controller consequently exercise the same
+Core request type. Pinned package testing still uses the ordinary test target.

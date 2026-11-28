@@ -177,6 +177,18 @@ def stage_configuration(client, request, attempt):
     return tuple(mounts)
 
 
+def retained_configuration_mounts(client, request, identity):
+    """Reuse exactly the selected allocations. A missing file is evidence of drift."""
+    artifacts = {item.artifact_id: item for item in request.products[0].product.runtime_contract.configuration_artifacts}
+    mounts = []
+    for reference in request.configuration_instances.instances:
+        name = configuration_volume_name(reference)
+        require_configuration_owner(client.inspect_volume(name), reference)
+        mounts.append(DockerSdkConfigurationMount(artifacts[reference.artifact_id], name))
+    installed_configuration_matches(client, identity, mounts)
+    return tuple(mounts)
+
+
 def installed_configuration_matches(client, identity, mounts):
     if identity is None:
         raise ConfigurationObservationUnknown()
