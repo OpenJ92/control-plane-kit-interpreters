@@ -9,8 +9,9 @@ alongside numeric-user secret delivery. The package-test container runs without 
 The [Dockerfile](../../Dockerfile) and [package metadata](../../pyproject.toml) own image
 targets and pinned package inputs.
 
-Pinned dependencies are the default. Local-Core mode replaces Core for the package-test
-invocation using the explicitly selected checkout. PostgreSQL readiness source tests require
+Pinned dependencies are the default. Local-Core mode builds the selected Core package
+into the test image using a named BuildKit context. The package suite, clean import
+and Docker SDK test controller therefore run with that same Core revision. PostgreSQL readiness source tests require
 that mode and a separate opt-in. Independently, the [StartNode provider witness](tests/live_docker_start_node_contract.py.md)
 requires its own opt-in, run identity and fresh records directory. An ordinary PASS leaves
 that historical provider path unexercised.

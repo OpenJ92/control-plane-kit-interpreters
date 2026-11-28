@@ -82,3 +82,25 @@ not provide a transaction across final inspection and removal.
 The local-Core test image installs the selected Core source once. Package tests,
 the clean import and the real Docker SDK controller consequently exercise the same
 Core request type. Pinned package testing still uses the ordinary test target.
+
+### Retained image evidence for #258
+
+With Core `c15bb45c`, the corrected local-Core gate passed 26 integrity checks,
+765 package tests and the Docker installation witnesses. The ordinary witness
+uses one image and changes the selected configuration. A separately approved
+two-image run used the same runtime with the Docker socket delivered to both
+incarnations and the original synthetic configuration and selected secret.
+The official Python workload changed from digest `aa943ce4…` to `cd89c30e…`.
+Both installation receipts recorded the predecessor `8c5b3d1a…` and successor
+`8bb79d6e…`. The successor verification read the retained files. The predecessor
+was absent and the cleanup ledger confirmed two workload IDs, three volumes,
+one network and thirteen helper IDs cleared. The outer controller was also absent.
+
+The two-image witness is an explicit entry point in
+[the existing installation witness](../../tests/live_docker_installation.py).
+It requires an authorized local Docker engine, the selected helper image, and
+two distinct immutable references to cached official Python images. Its fixed
+workload sleeps with a read-only root, dropped capabilities and the actual
+socket available. The package suite and disposable runs qualify this
+interpreter and dependency combination. The integrated eight-node installation
+has its own approval and verification boundary.
