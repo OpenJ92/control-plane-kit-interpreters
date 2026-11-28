@@ -25,12 +25,13 @@ class ConfigurationFixtureResources:
     def __init__(self, client, run_id, reader_image, helper_image, *, ownership_label=LABEL):
         self.client, self.run_id = client, run_id
         self.reader_image, self.helper_image = reader_image, helper_image
+        self.reader_selections = {}
         self.entries = []
         self.uncertain = []
         self.expected_labels = {}
         self.ownership_label = ownership_label
 
-    def create(self, kind, coordinate, operation, *, volume=None, readonly=None, labels=None):
+    def create(self, kind, coordinate, operation, *, volume=None, readonly=None, labels=None, reader_selection=None):
         try:
             resource = operation()
             identity = (resource if kind == "reader" and type(resource) is str
@@ -38,6 +39,8 @@ class ConfigurationFixtureResources:
             if type(identity) is not str or not identity:
                 raise ValueError
             self.entries.append((kind, identity, volume, readonly))
+            if reader_selection is not None:
+                self.reader_selections[identity] = reader_selection
             if labels is not None:
                 self.expected_labels[(kind, identity)] = dict(labels)
             return resource
@@ -45,6 +48,8 @@ class ConfigurationFixtureResources:
             attempt = {"kind": kind, "coordinate": coordinate}
             if kind in ("helper", "reader"):
                 attempt["image"] = self.helper_image if kind == "helper" else self.reader_image
+            if reader_selection is not None:
+                attempt["reference"], attempt["image"] = reader_selection
             self.uncertain.append(attempt)
         raise RuntimeError("configuration fixture create outcome uncertain")
 
@@ -75,7 +80,19 @@ class ConfigurationFixtureResources:
                         owned = owned and all((labels or {}).get(key) == value for key, value in expected.items())
                         owned = owned and (resource.name if kind == "volume" else resource.id) == identity
                         if kind == "reader":
-                            owned = owned and attrs.get("Image") == self.reader_image
+                            selected = self.reader_selections.get(identity)
+                            if selected is None:
+                                owned = owned and attrs.get("Image") == self.reader_image
+                            else:
+                                from control_plane_kit_interpreters.docker.sdk import matches_image_reference
+                                reference, expected_id = selected
+                                try:
+                                    image = self.client.images.get(reference)
+                                except NotFound:
+                                    image = None
+                                owned = (owned and attrs.get("Image") == expected_id and image is not None
+                                         and image.id == expected_id
+                                         and matches_image_reference(reference, image.attrs.get("RepoDigests", ())))
                     if not owned:
                         failed.append({"kind": kind, "identity": identity, "reason": "ownership"})
                         continue

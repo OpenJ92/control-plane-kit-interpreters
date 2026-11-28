@@ -86,6 +86,26 @@ class ConfigurationFixtureCleanupTests(unittest.TestCase):
         self.resources.cleanup()
         self.assertEqual(self.client.containers.values, {})
 
+    def test_pair_cleanup_requires_the_exact_reader_image_for_each_acknowledged_id(self):
+        self.client.images = Manager(self.events)
+        prefix = "docker.io/library/python@sha256:"
+        prior, desired = prefix + "a" * 64, prefix + "b" * 64
+        selected = Resource(self.client.images, "image-b", {"RepoDigests": [desired]})
+        self.client.images.values[desired] = selected
+        reader = Resource(self.client.containers, "reader-b", {
+            "Image": "image-b", "Config": {"Labels": {LABEL: "run-a"}}})
+        self.resources.create("reader", "logical", lambda: reader.id, reader_selection=(desired, "image-b"))
+        selected.attrs["RepoDigests"] = [prior]
+        self.hold()
+        self.assertEqual(self.client.containers.removals, [])
+        selected.attrs["RepoDigests"] = [desired]
+        reader.attrs["Image"] = "image-a"
+        self.hold()
+        self.assertEqual(self.client.containers.removals, [])
+        reader.attrs["Image"] = "image-b"
+        self.resources.cleanup()
+        self.assertEqual(self.client.containers.removals, ["reader-b"])
+
     def test_foreign_label_or_helper_image_or_binding_never_authorizes_deletion(self):
         self.volume(owner="foreign")
         self.helper(volume="foreign-volume")
