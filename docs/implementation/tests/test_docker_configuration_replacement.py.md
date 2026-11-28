@@ -1,4 +1,10 @@
 Source: [tests/test_docker_configuration_replacement.py](../../../tests/test_docker_configuration_replacement.py).
+
+The retained-image tests start a socket-bearing node, replace it using its actual
+installation receipt, and check that replay preserves the replacement. The opposing
+cases exercise an absent container, a different incarnation, changes to the image
+label or actual image ID, and a changed supplementary group. They check the old
+container and count provider mutations to detect staging before refusal.
 Maintain this document alongside its source file. When the source or relevant imported contracts change, verify and update this companion in the same change.
 
 I177-B2 target checkpoint. Tests call the real runtime interpreter and Docker SDK
@@ -25,3 +31,10 @@ the existing owning gate's real-engine witness must separately establish numeric
 read-only delivery and the integrated creation/readback path.
 
 Implementation adds an opposing test of the existing nonempty authority-delivery guard through the new request kind, before staging or replacement. The original 12 target methods and assertions remain unchanged from genuine unsupported-kind red. This guard test is preservation evidence, not additional missing-behavior red.
+
+Image-only replacement cases retain the original allocation, compare both
+receipt incarnations, and refuse a changed selection, allocation label, owner,
+effective volume or target, subpath, access mode, missing file, digest or mode.
+Removing the file during preparation must also preserve the incumbent. Selected
+secret cases exercise the original recipient through its immutable ID and refuse
+private environment or mount drift without emitting an installation receipt.

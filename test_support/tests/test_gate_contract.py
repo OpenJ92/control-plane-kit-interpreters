@@ -10,7 +10,7 @@ import unittest
 CORE_REQUIREMENT = (
     "control-plane-kit-core @ "
     "https://github.com/OpenJ92/control-plane-kit/archive/"
-    "68f187710abe8fa89701f403ac76e904b3fec35d.zip"
+    "b0dc5e299f35f41906ca844e162f5792deaba8b8.zip"
     "#subdirectory=control-plane-kit-core"
 )
 

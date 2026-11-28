@@ -17,7 +17,7 @@ from control_plane_kit_core.runtime_authority import (
 )
 from control_plane_kit_interpreters.docker.sdk import DockerSdkConfigurationFileInspection
 from configuration_replacement_fixtures import fixture, legacy_start, selected_request
-from test_docker_sdk_client import FakeResource
+from test_docker_sdk_client import FakeImage, FakeResource
 from test_docker_runtime_interpreter import _local_socket_transport
 
 
@@ -289,3 +289,189 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
         self.assertEqual(result.failure.code, "docker.runtime-authority-change-unsupported")
         self.assertFalse(old.removed)
         self.assertEqual((len(raw.volumes.created), len(raw.containers.created_containers)), before)
+
+    def image_successor(self, original, installed, *, fingerprint=None):
+        from control_plane_kit_core.products import ProductDescriptorCodec, ProductReference
+        from control_plane_kit_core.runtime_effects import RetainedImagePredecessor
+
+        previous, = original.products
+        product = replace(previous.product,
+            identity=replace(previous.product.identity, contract_revision=2),
+            image=replace(previous.product.image, digest="sha256:" + "c" * 64))
+        reference = ProductReference.from_document(ProductDescriptorCodec().encode_document(product))
+        desired = replace(previous, product=product, reference=reference)
+        template = selected_request(reconcile=True)
+        source = replace(template.source, base_graph_id=original.source.desired_graph_id,
+            desired_graph_id="successor-graph", plan_id="replacement-plan")
+        proof = RetainedImagePredecessor.for_materials(
+            workspace_id=source.workspace_id, plan_id=source.plan_id, base_graph_id=source.base_graph_id,
+            desired_graph_id=source.desired_graph_id, authority_ref=original.authority_ref,
+            previous=previous, desired=desired, prior_request_fingerprint=installed["request_fingerprint"],
+            current_realization_fingerprint=fingerprint or installed["current_realization_fingerprint"])
+        return replace(template, source=source, products=(desired,), authority_ref=original.authority_ref,
+            configuration_instances=original.configuration_instances,
+            authority_deliveries=original.authority_deliveries, retained_image_predecessor=proof)
+
+    def installed_socket_holder(self):
+        from control_plane_kit_core.products import ProductDescriptorCodec, ProductReference
+
+        raw, sdk, interpreter, events = fixture()
+        _local_socket_transport(raw)
+        reference = RuntimeAuthorityReference("local-docker")
+        delivery = RuntimeAuthorityAccessDelivery(reference,
+            RuntimeAuthorityAccessDeliveryKind.LOCAL_DOCKER_SOCKET_MOUNT)
+        template = selected_request()
+        material, = template.products
+        pin = ProductReference.from_document(ProductDescriptorCodec().encode_document(material.product))
+        original = replace(template, authority_ref=reference, authority_deliveries=(delivery,),
+            products=(replace(material, reference=pin, runtime_authority_deliveries=(delivery,)),))
+        with patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)):
+            first = interpreter.execute(original)
+        self.succeeded(first)
+        holder = raw.containers.resources[first.evidence["container"]]
+        return raw, interpreter, original, holder, first.evidence["configuration_installation_receipt"]
+
+    def test_image_successor_transfers_existing_access_to_the_recorded_replacement(self):
+        raw, interpreter, original, old, installed = self.installed_socket_holder()
+        request = self.image_successor(original, installed)
+        with patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)):
+            result = interpreter.execute(request)
+            self.succeeded(result)
+            receipt = result.evidence["configuration_installation_receipt"]
+            self.assertEqual(receipt["disposition"], "replaced")
+            self.assertEqual(receipt["prior_realization_fingerprint"], installed["current_realization_fingerprint"])
+            self.assertNotEqual(receipt["current_realization_fingerprint"], receipt["prior_realization_fingerprint"])
+            self.assertTrue(old.removed)
+            successor = raw.containers.resources[result.evidence["container"]]
+            self.assertTrue(successor.attrs["State"]["Running"])
+            replay = interpreter.execute(request)
+            self.assertIsNot(replay.kind, EffectResultKind.SUCCEEDED)
+            self.assertFalse(successor.removed)
+
+    def test_missing_or_drifted_predecessor_stops_before_staging(self):
+        for fault in ("absent", "incarnation", "image-label", "image-id", "authority"):
+            with self.subTest(fault=fault):
+                raw, interpreter, original, old, installed = self.installed_socket_holder()
+                request = self.image_successor(original, installed,
+                    fingerprint="f" * 64 if fault == "incarnation" else None)
+                if fault == "absent":
+                    raw.containers.resources.pop(old.name)
+                elif fault == "image-label":
+                    old.attrs["Config"]["Labels"]["org.openj92.cpk.image"] = "sha256:" + "0" * 64
+                elif fault == "image-id":
+                    old.image = FakeImage([], image_id="sha256:" + "0" * 64)
+                    old.attrs["Image"] = "sha256:" + "0" * 64
+                elif fault == "authority":
+                    old.attrs["HostConfig"]["GroupAdd"] = []
+                initial = len(raw.volumes.created), len(raw.containers.created_containers)
+                with patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)):
+                    result = interpreter.execute(request)
+                self.assertIsNot(result.kind, EffectResultKind.SUCCEEDED)
+                self.assertFalse(old.removed)
+                self.assertEqual(initial, (len(raw.volumes.created), len(raw.containers.created_containers)))
+
+    def test_image_only_reconcile_refuses_incumbent_configuration_drift_without_repair(self):
+        from control_plane_kit_core.configuration import ConfigurationFileMode
+        from control_plane_kit_interpreters.docker.configuration import configuration_volume_name
+        from control_plane_kit_interpreters.docker.sdk import _artifact_archive
+
+        for fault in ("selection", "allocation", "owner", "volume", "target", "subpath", "read-only",
+                      "missing-file", "digest", "mode", "before-remove"):
+            with self.subTest(fault=fault):
+                raw, interpreter, original, old, installed = self.installed_socket_holder()
+                request = self.image_successor(original, installed)
+                artifact, = original.products[0].product.runtime_contract.configuration_artifacts
+                reference, = original.configuration_instances.instances
+                volume = configuration_volume_name(reference)
+                archive = raw.containers.volume_archives[volume]
+                configured, = (mount for mount in old.attrs["HostConfig"]["Mounts"]
+                               if mount.get("Target") == artifact.target_path)
+                effective, = (mount for mount in old.attrs["Mounts"]
+                              if mount.get("Destination") == artifact.target_path)
+                if fault == "selection":
+                    old.attrs["Config"]["Labels"].pop("org.openj92.cpk.configuration.selection")
+                elif fault == "allocation":
+                    other = selected_request(generation="b").configuration_instances
+                    request = replace(request, configuration_instances=other)
+                elif fault == "owner":
+                    raw.volumes.resources[volume].attrs["Config"]["Labels"].pop("org.openj92.cpk.allocation")
+                elif fault == "volume":
+                    effective["Name"] = "wrong-volume"
+                elif fault == "target":
+                    effective["Destination"] = "/wrong"
+                elif fault == "subpath":
+                    configured["VolumeOptions"]["Subpath"] = "other-file"
+                elif fault == "read-only":
+                    effective["RW"] = True
+                elif fault == "missing-file":
+                    archive.clear()
+                elif fault == "digest":
+                    archive["/artifact"] = _artifact_archive(replace(artifact, content='{"drift":true}'))
+                elif fault == "mode":
+                    archive["/artifact"] = _artifact_archive(replace(artifact, file_mode=ConfigurationFileMode.OWNER_READ_ONLY))
+                expected_archive = {} if fault == "before-remove" else dict(archive)
+                original_prepare = type(interpreter)._prepare_node_container
+
+                def prepare(*args, **kwargs):
+                    prepared = original_prepare(*args, **kwargs)
+                    if fault == "before-remove":
+                        archive.clear()
+                    return prepared
+
+                with (patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)),
+                      patch.object(type(interpreter), "_prepare_node_container", prepare),
+                      patch.object(interpreter.client, "materialize_configuration_artifact") as write,
+                      patch.object(interpreter.client, "create_volume") as create,
+                      patch.object(interpreter.client, "remove_container") as remove):
+                    result = interpreter.execute(request)
+                self.assertIsNot(result.kind, EffectResultKind.SUCCEEDED)
+                write.assert_not_called()
+                create.assert_not_called()
+                remove.assert_not_called()
+                self.assertFalse(old.removed)
+                self.assertTrue(old.attrs["State"]["Running"])
+                self.assertEqual(archive, expected_archive)
+
+    def test_image_only_reconcile_verifies_incumbent_secret_recipient(self):
+        from control_plane_kit_core.products import ProductDescriptorCodec, ProductReference
+        from control_plane_kit_core.runtime_effect_observation import runtime_effect_intent_for_request, runtime_effect_intent_fingerprint
+        from control_plane_kit_core.secret_installation import secret_material_selection_fingerprint
+        from test_docker_selected_secrets import request_for, selected_fixture
+
+        def with_grant(request, grant):
+            return replace(request, secret_resolution_grants=(replace(grant,
+                request_fingerprint=runtime_effect_intent_fingerprint(runtime_effect_intent_for_request(request)),
+                selection_fingerprint=secret_material_selection_fingerprint(request)),))
+
+        for fault in (None, "environment", "mount"):
+            with self.subTest(fault=fault):
+                template = request_for(configuration=True)
+                grant, = template.secret_resolution_grants
+                material, = template.products
+                pin = ProductReference.from_document(ProductDescriptorCodec().encode_document(material.product))
+                original = with_grant(replace(template, authority_ref=RuntimeAuthorityReference("local-docker"),
+                    products=(replace(material, reference=pin),), secret_resolution_grants=()), grant)
+                raw, sdk, interpreter, events, resolver = selected_fixture(original)
+                first = interpreter.execute(original)
+                self.succeeded(first)
+                old = raw.containers.resources[first.evidence["container"]]
+                request = with_grant(self.image_successor(original, first.evidence["configuration_installation_receipt"]), grant)
+                ref = request.products[0].product.image.execution_reference
+                raw.images.resources[ref] = FakeImage([], image_id="sha256:" + "c" * 64, repo_digests=(ref,))
+                raw.images.resources[ref].attrs["Config"]["User"] = "10006"
+                if fault == "environment":
+                    old.attrs["Config"]["Env"].append("APP_TOKEN=unexpected")
+                elif fault == "mount":
+                    mount, = (item for item in old.attrs["Mounts"] if item["Destination"] == "/run/secrets/token")
+                    mount["RW"] = True
+                result = interpreter.execute(request)
+                if fault is None:
+                    self.succeeded(result)
+                    self.assertTrue(old.removed)
+                    self.assertEqual(result.evidence["secret_installation_receipt"]["disposition"], "replaced")
+                else:
+                    self.assertIsNot(result.kind, EffectResultKind.SUCCEEDED)
+                    self.assertFalse(old.removed)
+                    self.assertTrue(old.attrs["State"]["Running"])
+                    self.assertNotIn("secret_installation_receipt", result.evidence)
+                self.assertNotIn("private-version", repr(result))

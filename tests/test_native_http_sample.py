@@ -3,8 +3,6 @@ import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 import json
-import sys
-import time
 import unittest
 from unittest.mock import patch
 
@@ -189,53 +187,48 @@ class NativeHttpSampleTests(unittest.TestCase):
             self.prepared.request_template, check_digest=http_verification_check_digest(check),
             request_fingerprint=runtime_effect_intent_fingerprint(runtime_effect_intent_for_request(self.runtime))))
         self.acquired = replace(self.acquired, checks=(check,))
-        # The controlled peer encodes using the original check object captured
-        # above; its wire policy must agree with the currently selected check.
+        # The same virtual clock drives elapsed time, token epochs and asyncio
+        # deadlines. Each peer response consumes 0.8 s of its 1 s attempt.
+        from control_plane_kit_interpreters.probes import http_sample_check as sample_api
+        now = 100.0
+        delays = []
+        windows = []
+        real_sleep = asyncio.sleep
+
+        def clock():
+            return now
+
+        async def advance_interval(seconds):
+            nonlocal now
+            if seconds:
+                delays.append(seconds)
+                now += seconds
+            await real_sleep(0)
+
         async def gateway(request):
+            nonlocal now
             body = json.loads(await request.aread())
-            r = HttpVerificationSampleRequestCodec().decode(body["request"])
-            self.posts.append((r.sample_ordinal, r.request_id, True))
-            outcome = self.outcomes.pop(0)
-            result = HttpVerificationSampleResult(r, outcome,
-                HttpVerificationEvidence(200 if outcome is VerificationOutcome.PASSED else 503, 0))
+            sample = HttpVerificationSampleRequestCodec().decode(body["request"])
+            tokens = (request.headers["authorization"][7:], body["workload_credential"])
+            expiries = tuple(jwt.decode(token, options={"verify_signature": False})["exp"]
+                             for token in tokens)
+            windows.append((sample.sample_ordinal, now, expiries))
+            now += 0.8
+            result = HttpVerificationSampleResult(sample, self.outcomes.pop(0),
+                HttpVerificationEvidence(200 if sample.sample_ordinal == 2 else 503, 0))
             return httpx.Response(200, content=result.canonical_bytes(installed_check=check),
                                   headers={"content-type": "application/json"})
-        started = time.monotonic()
-        clock = lambda: 100 + time.monotonic() - started
+
         self.executor = replace(self.executor, clock=clock,
             client=replace(self.client, clock=clock, transport=httpx.MockTransport(gateway)))
         self.interpreter = replace(self.interpreter, http_sample_executor=self.executor)
-        # Record only synthetic timing/control coordinates when this wall-clock
-        # fixture refuses. Never infer infrastructure failure from UNCERTAIN.
-        from control_plane_kit_interpreters.probes import http_sample_check as sample_api
-        diagnostics = []
-        original_require = sample_api._require
-        original_samples = sample_api.HttpSampleCheckExecutor._samples
-        original_dispatch = type(self.client).dispatch
-        def observed_require(condition):
-            if condition is not True:
-                frame = sys._getframe(1)
-                diagnostics.append(dict(guard=frame.f_code.co_name, line=frame.f_lineno, at=clock()))
-            return original_require(condition)
-        async def observed_samples(executor, *args):
-            try:
-                return await original_samples(executor, *args)
-            except BaseException as error:
-                diagnostics.append(dict(sample_error=type(error).__name__, at=clock()))
-                raise
-        async def observed_dispatch(client, **kwargs):
-            before = clock()
-            result = await original_dispatch(client, **kwargs)
-            diagnostics.append(dict(dispatch_code=result.code.value, before=before, at=clock(),
-                expires=kwargs["credentials"].transit_grant.expires_at))
-            return result
-        with patch.object(sample_api, "_require", observed_require), \
-                patch.object(transport_api, "_require", observed_require), \
-                patch.object(sample_api.HttpSampleCheckExecutor, "_samples", observed_samples), \
-                patch.object(type(self.client), "dispatch", observed_dispatch):
+        with patch.object(sample_api, "time", SimpleNamespace(monotonic=clock)), \
+                patch.object(asyncio.BaseEventLoop, "time", lambda _loop: clock()), \
+                patch.object(asyncio, "sleep", advance_interval):
             result = self.execute()
-        self.assertIs(result.kind, EffectResultKind.SUCCEEDED, json.dumps(diagnostics))
-        self.assertEqual(len(self.posts), 2)
+        self.assertIs(result.kind, EffectResultKind.SUCCEEDED)
+        self.assertEqual(delays, [1.2])
+        self.assertEqual(windows, [(1, 100, (101, 101)), (2, 102, (103, 103))])
 
     def test_fractional_window_without_future_integer_expiry_never_emits_or_sends(self):
         check = replace(self.prepared.check, policy=VerificationPolicy(

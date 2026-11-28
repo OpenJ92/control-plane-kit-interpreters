@@ -141,16 +141,20 @@ case "$DEPENDENCY_MODE" in
     ;;
 esac
 
-docker build --target test -t "$IMAGE_NAME" .
+if [[ "$DEPENDENCY_MODE" == "local-core" ]]; then
+  docker build --target test-local-core \
+    --build-context "cpk-selected-core=$CORE_REPO/control-plane-kit-core" -t "$IMAGE_NAME" .
+else
+  docker build --target test -t "$IMAGE_NAME" .
+fi
 
 if [[ "$DEPENDENCY_MODE" == "local-core" ]]; then
   docker run \
     --name "$CONTAINER_NAME" \
     --cidfile "$FIXTURE_RECORDS/package" --label "org.openj92.cpk.test-run=$FIXTURE_RUN" \
     -e "CPK_INTERPRETERS_POSTGRES_READINESS_SOURCE=$POSTGRES_READINESS_SOURCE" \
-    -v "$(cd "$CORE_REPO" && pwd):/workspace/control-plane-kit:ro" \
     "$IMAGE_NAME" \
-    sh -c 'cp -R /workspace/control-plane-kit/control-plane-kit-core /tmp/control-plane-kit-core && python -m pip install /tmp/control-plane-kit-core && python -m compileall src tests && python -m unittest discover -s tests -v && if [ "$CPK_INTERPRETERS_POSTGRES_READINESS_SOURCE" = 1 ]; then python -m compileall source_tests && PYTHONPATH=/tmp/control-plane-kit-core:/app/tests python -m unittest discover -s source_tests -v; fi'
+    sh -c 'python -m compileall src tests && python -m unittest discover -s tests -v && if [ "$CPK_INTERPRETERS_POSTGRES_READINESS_SOURCE" = 1 ]; then python -m compileall source_tests && PYTHONPATH=/tmp/control-plane-kit-core:/app/tests python -m unittest discover -s source_tests -v; fi'
 else
   docker run \
     --name "$CONTAINER_NAME" \
