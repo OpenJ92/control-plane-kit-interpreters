@@ -51,3 +51,11 @@ four remaining new methods passed. Kepler independently accepted causal red.
 Assertions after each initial failure, isolated imports and actual Docker
 witnesses still require the subsequent green gate. Targets remain unchanged
 after this corrected checkpoint while the observer implementation is reviewed.
+
+Servers #456 adds a retained wrapped connector with a workload whose unchanged
+HTTP check has a signed sample configuration. The test compiles the current and
+desired graphs through Core, then exercises both declared and material-backed
+qualification and the normal original-installation observation. It removes the
+HTTP wait, the sample executor and the original receipt in separate refusal
+cases. The connector observer may inspect its retained Docker container and
+mounted configuration. Only the later HTTP wait may use the sample executor.

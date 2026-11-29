@@ -99,8 +99,13 @@ historical interfaces retained as delegating compatibility entrances.
 
 `ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE` names the
 separate image transition. Qualification compares the supplied nonempty ready
-plan to the entire `compile_retained_image_ingress_activity_plan` result. Core
-owns image metadata relations and ordering; the observer bounds the affected
+plan to the entire `compile_retained_image_ingress_activity_plan` result.
+For a managed wrapper, the complete `compile_retained_image_declared_checks_activity_plan`
+result also qualifies. If that plan includes a workload HTTP wait, the installed
+composition must supply its native HTTP sample executor. The connector observation
+reads its original installation receipt and Docker evidence. The distinct signed
+health activity and HTTP wait still execute under their own authority and
+correlation. Core owns image metadata relations and ordering; the observer bounds the affected
 workload to the same retained runtime/management path and excludes gateway and
 connector replacements. There is no fixed activity count, product-name dispatch
 or duplicate registry/contract lookup. Old V1 image plans remain refused by the

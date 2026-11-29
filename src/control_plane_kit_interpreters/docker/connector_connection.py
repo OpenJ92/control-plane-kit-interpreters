@@ -19,7 +19,8 @@ from control_plane_kit_core.planning import (
     ActivityId, ActivityPlan, ManagementBootstrapStage, ObserveManagementBootstrap,
     PlanGraphSide, resolve_management_observation, compile_graph_activity_plan,
     compile_managed_update_activity_plan, compile_retained_image_ingress_activity_plan,
-    compile_existing_runtime_bootstrap_activity_plan, AllocatePublicIngress, ReconcileNode, StartNode, StartRuntime,
+    compile_existing_runtime_bootstrap_activity_plan, compile_retained_image_declared_checks_activity_plan,
+    AllocatePublicIngress, ReconcileNode, StartNode, StartRuntime, WaitForHealthy,
 )
 from control_plane_kit_core.products import ProductDescriptorCodec, ProductDescriptorDocument, ProductReference, ProviderRuntimePort
 from control_plane_kit_core.receiver_configuration import (
@@ -209,7 +210,7 @@ class DockerConnectorConnectionQualifier:
                 if plan == sample and sample.ready_for_execution:
                     compiled = sample
             if self.postgres_readiness_executor is not None:
-                from control_plane_kit_core.planning import compile_managed_verification_bootstrap_activity_plan, WaitForHealthy
+                from control_plane_kit_core.planning import compile_managed_verification_bootstrap_activity_plan
                 from control_plane_kit_core.verification import HttpCheck, PostgresQueryCheck
                 managed = compile_managed_verification_bootstrap_activity_plan(current, desired)
                 if plan == managed and managed.ready_for_execution:
@@ -252,6 +253,11 @@ class DockerConnectorConnectionQualifier:
                     or resolved.ingress not in current.graph.public_ingresses):
                 raise ValueError
             image_plan = compile_retained_image_ingress_activity_plan(current, desired)
+            if plan != image_plan and self.profile is ConnectorConnectionProfile.MANAGED_WRAPPER_V1:
+                image_plan = compile_retained_image_declared_checks_activity_plan(current, desired)
+                if (plan == image_plan and self.http_sample_executor is None
+                        and any(type(a.operation) is WaitForHealthy for a in plan.activities)):
+                    raise ValueError
             if plan == image_plan and image_plan.ready_for_execution and image_plan.activities:
                 # Core owns the image relation and ordering. Bound this reader to
                 # the retained management path of the one affected workload.
