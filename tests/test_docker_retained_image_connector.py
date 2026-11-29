@@ -134,8 +134,9 @@ class RetainedImageConnectorTests(unittest.TestCase):
         resolver.resolve = unused
         sampler = HttpSampleCheckExecutor(resolver, SignedGatewayHttpSampleClient(unused), unused, object())
         native = replace(native, http_sample_executor=sampler)
-        self.assertEqual(native.qualify_shape(**selection, product_document=world.document).value, IMAGE_MODE)
-        self.assertEqual(native.qualify(**selection, material=world.material).value, IMAGE_MODE)
+        expected = module.ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
+        self.assertIs(native.qualify_shape(**selection, product_document=world.document), expected)
+        self.assertIs(native.qualify(**selection, material=world.material), expected)
         incomplete = ActivityPlan(tuple(a for a in world.plan.activities if not isinstance(a.operation, WaitForHealthy)))
         self.assertIsNone(native.qualify_shape(**{**selection, "plan": incomplete}, product_document=world.document))
         self.assertEqual(native.observe(**{**read, "installation_receipt": None}).outcome.value, "refused")
