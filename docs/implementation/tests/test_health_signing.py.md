@@ -1,6 +1,6 @@
 Source: [tests/test_health_signing.py](../../../tests/test_health_signing.py). Maintain this companion with the source.
 
-The installed-distribution test for #252 checks the archive origins of Secrets `fd6da8a3` and its SDK `b988030b`. The signing cases still exercise the installed Secrets implementation.
+The installed-distribution test for #261 checks the archive origins of Secrets `41848e6e` and its SDK `3719cb67`. The signing cases still exercise the installed Secrets implementation.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge
