@@ -37,7 +37,7 @@ def _finish(port, permit, error):
         raise error
 
 
-def invoke(port, kind, call, *, authorization_id=None):
+def invoke(port, kind, call, *, authorization_id=None, record_return=None):
     controls = control_errors(port)
     if port is None:
         return call()
@@ -49,7 +49,10 @@ def invoke(port, kind, call, *, authorization_id=None):
         raise
     except BaseException as caught:
         error = caught
-    _finish(port, permit, error)
+    if error is None and record_return is not None:
+        record_return(permit, result)
+    else:
+        _finish(port, permit, error)
     return result
 
 

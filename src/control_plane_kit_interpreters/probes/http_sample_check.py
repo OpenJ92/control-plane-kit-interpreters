@@ -125,6 +125,8 @@ class HttpSampleCheckExecutor:
         controls = control_errors(child, required=True)
         try:
             _require(type(runtime_request) is RuntimeEffectRequest and type(check) is HttpCheck)
+            record_verdict = child.record_verification_verdict
+            _require(callable(record_verdict))
             prepared = child.prepare_http_sample()
             self._context(prepared, runtime_request, check)
             _require(type(acquired) is HttpSampleRouteInput
@@ -149,7 +151,7 @@ class HttpSampleCheckExecutor:
                 with ThreadPoolExecutor(max_workers=1, thread_name_prefix="cpk-http-sample") as worker:
                     return worker.submit(lambda: asyncio.run(self._samples(
                         prepared, tuple(privates), deadline))).result()
-            return invoke(child, "ordinary-verification-check", run)
+            return invoke(child, "ordinary-verification-check", run, record_return=record_verdict)
         except controls:
             raise
         except Exception:
