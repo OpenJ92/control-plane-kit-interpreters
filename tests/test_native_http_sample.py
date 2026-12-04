@@ -119,7 +119,30 @@ class NativeHttpSampleTests(unittest.TestCase):
             return result
 
     def test_actual_sender_retries_only_original_application_result_with_one_pair_resolution(self):
-        result = self.execute()
+        from control_plane_kit_interpreters.probes import http_sample_check as sample_api
+
+        now = 100.0
+        intervals = []
+        yield_to_loop = asyncio.sleep
+
+        def clock():
+            return now
+
+        async def delayed_wakeup(seconds):
+            nonlocal now
+            if seconds:
+                intervals.append(seconds)
+                # Reproduce the late wakeup with 0.751 s left for sample two.
+                now += 1.25
+            await yield_to_loop(0)
+
+        self.executor = replace(self.executor, clock=clock, client=replace(self.client, clock=clock))
+        self.interpreter = replace(self.interpreter, http_sample_executor=self.executor)
+        with patch.object(sample_api, "time", SimpleNamespace(monotonic=clock)), \
+                patch.object(asyncio.BaseEventLoop, "time", lambda _loop: clock()), \
+                patch.object(asyncio, "sleep", delayed_wakeup):
+            result = self.execute()
+        self.assertEqual(intervals, [self.prepared.check.policy.interval_seconds])
         self.assertIs(result.kind, EffectResultKind.SUCCEEDED)
         self.assertEqual(self.resolved, [key.resolution_grant.authorization_id for key in self.keys])
         self.assertEqual([(ordinal, valid) for ordinal, _, valid in self.posts], [(1, True), (2, True)])
