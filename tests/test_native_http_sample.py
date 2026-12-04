@@ -119,7 +119,30 @@ class NativeHttpSampleTests(unittest.TestCase):
             return result
 
     def test_actual_sender_retries_only_original_application_result_with_one_pair_resolution(self):
-        result = self.execute()
+        from control_plane_kit_interpreters.probes import http_sample_check as sample_api
+
+        now = 100.0
+        intervals = []
+        yield_to_loop = asyncio.sleep
+
+        def clock():
+            return now
+
+        async def delayed_wakeup(seconds):
+            nonlocal now
+            if seconds:
+                intervals.append(seconds)
+                # Reproduce the late wakeup with 0.751 s left for sample two.
+                now += 1.25
+            await yield_to_loop(0)
+
+        self.executor = replace(self.executor, clock=clock, client=replace(self.client, clock=clock))
+        self.interpreter = replace(self.interpreter, http_sample_executor=self.executor)
+        with patch.object(sample_api, "time", SimpleNamespace(monotonic=clock)), \
+                patch.object(asyncio.BaseEventLoop, "time", lambda _loop: clock()), \
+                patch.object(asyncio, "sleep", delayed_wakeup):
+            result = self.execute()
+        self.assertEqual(intervals, [self.prepared.check.policy.interval_seconds])
         self.assertIs(result.kind, EffectResultKind.SUCCEEDED)
         self.assertEqual(self.resolved, [key.resolution_grant.authorization_id for key in self.keys])
         self.assertEqual([(ordinal, valid) for ordinal, _, valid in self.posts], [(1, True), (2, True)])
@@ -176,7 +199,7 @@ class NativeHttpSampleTests(unittest.TestCase):
             return self.execute()
         self.assertIs(asyncio.run(operator()).kind, EffectResultKind.SUCCEEDED)
 
-    def test_original_attempt_timeout_and_interval_both_contribute_to_overall_budget(self):
+    def test_admitted_samples_share_the_original_attempt_and_interval_budget(self):
         check = replace(self.prepared.check, policy=VerificationPolicy(
             timeout_seconds=1, interval_seconds=1.2, maximum_attempts=2))
         product = self.runtime.products[0].product
@@ -197,6 +220,13 @@ class NativeHttpSampleTests(unittest.TestCase):
 
         def clock():
             return now
+
+        def slow_admission(kind, _authorization):
+            nonlocal now
+            if kind in ("secret-resolution", "ordinary-verification-check"):
+                now += 6
+
+        self.child.before = slow_admission
 
         async def advance_interval(seconds):
             nonlocal now
@@ -228,7 +258,20 @@ class NativeHttpSampleTests(unittest.TestCase):
             result = self.execute()
         self.assertIs(result.kind, EffectResultKind.SUCCEEDED)
         self.assertEqual(delays, [1.2])
-        self.assertEqual(windows, [(1, 100, (101, 101)), (2, 102, (103, 103))])
+        self.assertEqual(windows, [(1, 118, (119, 119)), (2, 120, (121, 121))])
+
+    def test_dispatch_denied_after_key_resolution_sends_no_signed_request(self):
+        def deny_dispatch(kind, _authorization):
+            if kind == "ordinary-verification-check":
+                raise Denied()
+
+        self.child.before = deny_dispatch
+        with patch("control_plane_kit_interpreters.probes.http_sample_check.jwt.encode") as sign:
+            with self.assertRaises(Denied):
+                self.execute()
+        self.assertEqual(self.resolved, [key.resolution_grant.authorization_id for key in self.keys])
+        sign.assert_not_called()
+        self.assertEqual(self.posts, [])
 
     def test_fractional_window_without_future_integer_expiry_never_emits_or_sends(self):
         check = replace(self.prepared.check, policy=VerificationPolicy(

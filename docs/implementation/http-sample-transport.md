@@ -17,8 +17,10 @@ branch selection and the actual reached-check producer remain downstream.
 
 Encoded tokens are bounded at16384 bytes with1024/15104/128 segment bounds;
 outer body/aggregate headers at32768 bytes and64 headers. The sender emits only
-the fixed request shape. A single absolute deadline, at most5s/original check
-timeout, is clipped to both original credential expirations and covers DNS,
+the fixed request shape. The native interpreter starts the sample sequence clock after Operations admits
+dispatch. It uses the declared attempt timeouts and intervals for that sequence.
+Each transport call has an absolute deadline bounded by five seconds, the
+declared attempt timeout, and both credential expirations. It covers DNS,
 send/read and closure. No renewal/retry occurs. Cancellation propagates.
 
 Only a bounded identity JSON200 of at most2048 raw bytes decoded by Core's
