@@ -125,9 +125,6 @@ class HttpSampleCheckExecutor:
         controls = control_errors(child, required=True)
         try:
             _require(type(runtime_request) is RuntimeEffectRequest and type(check) is HttpCheck)
-            policy = check.policy
-            deadline = time.monotonic() + (policy.maximum_attempts * policy.timeout_seconds
-                + (policy.maximum_attempts - 1) * policy.interval_seconds)
             prepared = child.prepare_http_sample()
             self._context(prepared, runtime_request, check)
             _require(type(acquired) is HttpSampleRouteInput
@@ -139,10 +136,13 @@ class HttpSampleCheckExecutor:
                 private = invoke(child, "secret-resolution",
                     lambda: self._resolve(selected), authorization_id=selected.resolution_grant.authorization_id)
                 privates.append(private)
-                _require(time.monotonic() < deadline)
             # Both actual private fingerprints have been verified before either
             # token can be produced. Resolutions are not repeated per ordinal.
             def run():
+                # invoke calls this only after Operations grants the send permit.
+                policy = check.policy
+                deadline = time.monotonic() + (policy.maximum_attempts * policy.timeout_seconds
+                    + (policy.maximum_attempts - 1) * policy.interval_seconds)
                 # The runtime arm is synchronous, including when hosted by the
                 # async operator API. A single owned worker owns this client's
                 # event loop and exits after the finite original-check budget.
