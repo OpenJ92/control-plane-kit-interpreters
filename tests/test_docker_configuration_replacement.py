@@ -519,3 +519,49 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
         self.assertEqual(old_mounts["/etc/service/config-0.json"], new_mounts["/etc/service/config-0.json"])
         self.assertEqual(old_mounts["/var/run/docker.sock"], new_mounts["/var/run/docker.sock"])
         self.assertFalse(new_mounts["/etc/service/config-1.json"]["RW"])
+
+    def test_configuration_replacement_uses_separate_grants_for_rotated_secret(self):
+        from control_plane_kit_core.products import ProductDescriptorCodec, ProductReference
+        from control_plane_kit_core.secret_version_grants import request_intent_commitment, secret_material_commitment
+        from test_docker_selected_secrets import request_for, selected_fixture
+
+        for grant_old in (False, True):
+            with self.subTest(grant_old=grant_old):
+                start = request_for(configuration=True)
+                original_grant, = start.secret_resolution_grants
+                material, = start.products
+                reference = ProductReference.from_document(ProductDescriptorCodec().encode_document(material.product))
+                previous = replace(material, reference=reference)
+                start = replace(start, products=(previous,), authority_ref=RuntimeAuthorityReference("local-docker"),
+                    secret_resolution_grants=())
+                start = replace(start, secret_resolution_grants=(replace(original_grant,
+                    request_fingerprint=request_intent_commitment(start.descriptor()),
+                    selection_fingerprint=secret_material_commitment(start.source.workspace_id, previous)),))
+                raw, sdk, interpreter, events, resolver = selected_fixture(start)
+                first = interpreter.execute(start)
+                self.succeeded(first)
+                old = raw.containers.resources[first.evidence["container"]]
+                successor = self.configuration_successor(start, first.evidence["configuration_installation_receipt"], rotate=True)
+                desired, = successor.products
+                owners = (previous, desired) if grant_old else (desired,)
+                grants = tuple(replace(original_grant, selection=owner.secret_selections[0],
+                    authorization_id="grant-" + owner.secret_selections[0].version_id,
+                    request_fingerprint=request_intent_commitment(successor.descriptor()),
+                    selection_fingerprint=secret_material_commitment(successor.source.workspace_id, owner),
+                    operation_id=successor.source.request_id, run_id=successor.source.run_id.value,
+                    activity_id=successor.activity_id.value, effect_id=successor.effect_id) for owner in owners)
+                request = replace(successor, secret_resolution_grants=grants)
+                resolver.calls.clear()
+                result = interpreter.execute(request)
+                if grant_old:
+                    self.succeeded(result)
+                    self.assertEqual({call.selection.version_id for call in resolver.calls}, {"version-a", "version-b"})
+                    self.assertTrue(old.removed)
+                    current = raw.containers.resources[result.evidence["container"]]
+                    self.assertIn("APP_TOKEN=private-version-b", current.attrs["Config"]["Env"])
+                    self.assertEqual(result.evidence["secret_installation_receipt"]["disposition"], "replaced")
+                else:
+                    self.assertIs(result.kind, EffectResultKind.FAILED)
+                    self.assertFalse(old.removed)
+                    self.assertEqual(resolver.calls, [])
+                self.assertNotIn("private-version", repr(result))
