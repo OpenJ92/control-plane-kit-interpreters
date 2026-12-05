@@ -573,3 +573,34 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
                     self.assertFalse(old.removed)
                     self.assertEqual(resolver.calls, [])
                 self.assertNotIn("private-version", repr(result))
+
+    def test_configuration_replacement_preserves_incumbent_on_conflict_or_late_drift(self):
+        from control_plane_kit_interpreters.docker.configuration import configuration_volume_name
+
+        for fault in ("foreign-allocation", "changed-incumbent", "altered-incarnation"):
+            with self.subTest(fault=fault):
+                raw, interpreter, original, old, receipt = self.installed_socket_holder()
+                if fault == "altered-incarnation":
+                    receipt = {**receipt, "current_realization_fingerprint": "f" * 64}
+                successor = self.configuration_successor(original, receipt)
+                old_reference, = original.configuration_instances.instances
+                added, = set(successor.configuration_instances.instances).difference({old_reference})
+                if fault == "foreign-allocation":
+                    raw.volumes.create(name=configuration_volume_name(added), labels={"owner": "elsewhere"})
+                prepare = type(interpreter)._prepare_node_container
+
+                def change_after_preparation(*args, **kwargs):
+                    prepared = prepare(*args, **kwargs)
+                    if fault == "changed-incumbent":
+                        raw.containers.volume_archives[configuration_volume_name(old_reference)].clear()
+                    return prepared
+
+                with (patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)),
+                      patch.object(type(interpreter), "_prepare_node_container", change_after_preparation),
+                      patch.object(interpreter.client, "remove_container") as remove):
+                    result = interpreter.execute(successor)
+                self.assertIsNot(result.kind, EffectResultKind.SUCCEEDED)
+                remove.assert_not_called()
+                self.assertFalse(old.removed)
+                self.assertTrue(old.attrs["State"]["Running"])
+                self.assertNotIn("configuration_installation_receipt", result.evidence)
