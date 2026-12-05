@@ -97,6 +97,11 @@ class NativeHttpSampleTests(unittest.TestCase):
             self.assertIn(("record", "ordinary-verification-acquisition", None, "returned"), self.events)
             self.prepares.append(True)
             return self.prepared
+        self.verdicts = []
+        def record_verdict(permit, verdict):
+            self.verdicts.append(verdict)
+            self.child.record_outcome(permit, "returned")
+        self.child.record_verification_verdict = record_verdict
         self.child.prepare_http_sample = prepare
         self.parent = RecordingPort(self.events)
         self.parent.http_sample_support = self.support
@@ -149,12 +154,27 @@ class NativeHttpSampleTests(unittest.TestCase):
         self.assertNotEqual(self.posts[0][1], self.posts[1][1])
         observation, = result.observations
         self.assertIs(observation.outcome, VerificationOutcome.PASSED)
+        self.assertEqual(self.verdicts, [observation])
         self.assertEqual(observation.attempts, 2)
         self.assertEqual(observation.identity.node_id, "api")
         self.assertEqual(self.events[-1], ("record", "ordinary-verification-check", None, "returned"))
         self.assertEqual(sum(item[:2] == ("admit", "ordinary-verification-check") for item in self.events), 1)
         self.assertEqual(self.events[:3], [("admit", "ordinary-verification-acquisition", None),
             ("route-read",), ("record", "ordinary-verification-acquisition", None, "returned")])
+
+    def test_missing_verdict_recorder_stops_before_secret_resolution_or_send(self):
+        del self.child.record_verification_verdict
+        result = self.execute()
+        self.assertIs(result.kind, EffectResultKind.UNCERTAIN)
+        self.assertEqual(self.resolved, [])
+        self.assertEqual(self.posts, [])
+
+    def test_failed_signed_check_retains_its_final_verdict(self):
+        self.outcomes[:] = [VerificationOutcome.FAILED, VerificationOutcome.FAILED]
+        self.execute()
+        verdict, = self.verdicts
+        self.assertIs(verdict.outcome, VerificationOutcome.FAILED)
+        self.assertEqual((verdict.attempts, verdict.evidence.status_code), (2, 503))
 
     def test_both_private_fingerprints_checked_before_either_token_emission(self):
         self.secrets[self.keys[1].resolution_grant.authorization_id] = self.secrets[self.keys[0].resolution_grant.authorization_id]
