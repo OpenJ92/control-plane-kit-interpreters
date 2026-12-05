@@ -3,6 +3,28 @@ Maintain this document alongside its source files. When source or relevant impor
 
 # Exact configuration replacement (I177-B2)
 
+## Same-image replacement with a retained predecessor
+
+For a request carrying `ConfigurationPredecessor`, the interpreter reads the old product and
+allocation selection from the predecessor and the new ones from the request. It checks the
+old container's recorded ID, running state, image digest, runtime access, files and expected
+environment before staging. A rotated file needs two selection-specific authorizations.
+An invoked worker prepares both resolutions before Docker dispatch. Unchanged selections
+can use the same authorized material. Secret bytes stay within the interpreter.
+
+Docker reuses verified old file volumes and stages the added file and new selected secret.
+It checks the old container, mounts, and recipient again immediately before removing that exact
+ID. The successor must pass readback of its environment, runtime access, selected
+configuration and secret recipient before Docker reports success. An uncertain provider
+response prevents a successful receipt. Operations owns permission decisions and Current.
+
+The disposable same-image witness is an opt-in phase of `./test.sh` selected by
+`CPK_INTERPRETERS_CONFIGURATION_REPLACEMENT=1`. It runs two sleep-only containers on its
+internal network, each with the test daemon's local socket. It checks real container and
+image identities, read-only mounts, the added public environment and file, and rotation of
+a synthetic secret. The earlier volumes and the new volumes are removed by the witness
+after verifying their ownership. This phase requires Core's configuration predecessor contract.
+
 ## Image-only replacement with retained runtime access
 
 For a configured ReconcileNode carrying a retained-image predecessor, Docker
