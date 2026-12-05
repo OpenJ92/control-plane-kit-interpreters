@@ -521,6 +521,7 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
         self.assertFalse(new_mounts["/etc/service/config-1.json"]["RW"])
 
     def test_configuration_replacement_uses_separate_grants_for_rotated_secret(self):
+        from control_plane_kit_core.secrets import SecretFileDelivery
         from control_plane_kit_core.products import ProductDescriptorCodec, ProductReference
         from control_plane_kit_core.secret_version_grants import request_intent_commitment, secret_material_commitment
         from test_docker_selected_secrets import request_for, selected_fixture
@@ -530,8 +531,11 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
                 start = request_for(configuration=True)
                 original_grant, = start.secret_resolution_grants
                 material, = start.products
-                reference = ProductReference.from_document(ProductDescriptorCodec().encode_document(material.product))
-                previous = replace(material, reference=reference)
+                contract = material.product.runtime_contract
+                product = replace(material.product, runtime_contract=replace(contract, secret_deliveries=tuple(
+                    delivery for delivery in contract.secret_deliveries if type(delivery) is SecretFileDelivery)))
+                reference = ProductReference.from_document(ProductDescriptorCodec().encode_document(product))
+                previous = replace(material, product=product, reference=reference)
                 start = replace(start, products=(previous,), authority_ref=RuntimeAuthorityReference("local-docker"),
                     secret_resolution_grants=())
                 start = replace(start, secret_resolution_grants=(replace(original_grant,
@@ -558,7 +562,11 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
                     self.assertEqual({call.selection.version_id for call in resolver.calls}, {"version-a", "version-b"})
                     self.assertTrue(old.removed)
                     current = raw.containers.resources[result.evidence["container"]]
-                    self.assertIn("APP_TOKEN=private-version-b", current.attrs["Config"]["Env"])
+                    self.assertIn("APP_TOKEN_FILE=/run/secrets/token", current.attrs["Config"]["Env"])
+                    target = "/run/secrets/token"
+                    old_mount, = [mount for mount in old.attrs["Mounts"] if mount["Destination"] == target]
+                    new_mount, = [mount for mount in current.attrs["Mounts"] if mount["Destination"] == target]
+                    self.assertNotEqual(old_mount["Name"], new_mount["Name"])
                     self.assertEqual(result.evidence["secret_installation_receipt"]["disposition"], "replaced")
                 else:
                     self.assertIs(result.kind, EffectResultKind.FAILED)
