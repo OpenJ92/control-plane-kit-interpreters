@@ -151,13 +151,17 @@ class ConfigurationAttempt:
             "docker.configuration-effect-uncertain", "Docker configuration effect is uncertain"))
 
 
-def stage_configuration(client, request, attempt):
+def stage_configuration(client, request, attempt, *, retained_mounts=()):
     artifacts = {item.artifact_id: item for item in request.products[0].product.runtime_contract.configuration_artifacts}
+    retained = {mount.volume_name: mount for mount in retained_mounts}
     mounts = []
     attempt.phase = "configuration-staging"
     for index, reference in enumerate(request.configuration_instances.instances):
         artifact = artifacts[reference.artifact_id]
         name = configuration_volume_name(reference)
+        if name in retained:
+            mounts.append(retained[name])
+            continue
         inspection = client.inspect_volume(name)
         if inspection is None:
             attempt.attempted_indices.append(index)
@@ -177,11 +181,11 @@ def stage_configuration(client, request, attempt):
     return tuple(mounts)
 
 
-def retained_configuration_mounts(client, request, identity):
-    """Reuse exactly the selected allocations. A missing file is evidence of drift."""
-    artifacts = {item.artifact_id: item for item in request.products[0].product.runtime_contract.configuration_artifacts}
+def retained_configuration_mounts(client, material, instances, identity):
+    """Verify exactly the incumbent allocations without repairing a missing file."""
+    artifacts = {item.artifact_id: item for item in material.product.runtime_contract.configuration_artifacts}
     mounts = []
-    for reference in request.configuration_instances.instances:
+    for reference in instances.instances:
         name = configuration_volume_name(reference)
         require_configuration_owner(client.inspect_volume(name), reference)
         mounts.append(DockerSdkConfigurationMount(artifacts[reference.artifact_id], name))
