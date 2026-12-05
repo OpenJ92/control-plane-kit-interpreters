@@ -475,3 +475,47 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
                     self.assertTrue(old.attrs["State"]["Running"])
                     self.assertNotIn("secret_installation_receipt", result.evidence)
                 self.assertNotIn("private-version", repr(result))
+    def configuration_successor(self, original, receipt, *, rotate=False):
+        from control_plane_kit_core.environment import PublicStaticEnvironmentBinding
+        from control_plane_kit_core.runtime_effects import ConfigurationPredecessor
+
+        previous, = original.products
+        template = selected_request(reconcile=True, count=2)
+        artifacts = template.products[0].product.runtime_contract.configuration_artifacts
+        contract = replace(previous.product.runtime_contract, configuration_artifacts=artifacts)
+        selections = previous.secret_selections
+        if rotate:
+            selections = tuple(replace(selection, version_id="version-b") for selection in selections)
+        desired = replace(previous, product=replace(previous.product, runtime_contract=contract),
+            public_environment=(*previous.public_environment, PublicStaticEnvironmentBinding("EXTRA_SETTINGS", artifacts[1].target_path)),
+            secret_selections=selections)
+        source = replace(template.source, base_graph_id=original.source.desired_graph_id,
+            desired_graph_id="successor-graph", plan_id="replacement-plan")
+        proof = ConfigurationPredecessor.for_materials(
+            workspace_id=source.workspace_id, plan_id=source.plan_id, base_graph_id=source.base_graph_id,
+            desired_graph_id=source.desired_graph_id, authority_ref=original.authority_ref,
+            previous=previous, desired=desired, previous_instances=original.configuration_instances,
+            desired_instances=template.configuration_instances, prior_request_fingerprint=receipt["request_fingerprint"],
+            current_realization_fingerprint=receipt["current_realization_fingerprint"])
+        return replace(template, source=source, products=(desired,), authority_ref=original.authority_ref,
+            authority_deliveries=original.authority_deliveries, configuration_predecessor=proof)
+
+    def test_same_image_configuration_replacement_checks_incumbent_and_adds_one_mount(self):
+        raw, interpreter, original, old, receipt = self.installed_socket_holder()
+        request = self.configuration_successor(original, receipt)
+        before = len(raw.volumes.created)
+        with patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)):
+            result = interpreter.execute(request)
+        self.succeeded(result)
+        successor = raw.containers.resources[result.evidence["container"]]
+        self.assertTrue(old.removed)
+        self.assertNotEqual(old.attrs["Id"], successor.attrs["Id"])
+        self.assertEqual(len(raw.volumes.created), before + 1)
+        self.assertEqual(old.attrs["Image"], successor.attrs["Image"])
+        self.assertEqual(old.attrs["HostConfig"]["GroupAdd"], successor.attrs["HostConfig"]["GroupAdd"])
+        self.assertIn("EXTRA_SETTINGS=/etc/service/config-1.json", successor.attrs["Config"]["Env"])
+        old_mounts = {mount["Destination"]: mount for mount in old.attrs["Mounts"]}
+        new_mounts = {mount["Destination"]: mount for mount in successor.attrs["Mounts"]}
+        self.assertEqual(old_mounts["/etc/service/config-0.json"], new_mounts["/etc/service/config-0.json"])
+        self.assertEqual(old_mounts["/var/run/docker.sock"], new_mounts["/var/run/docker.sock"])
+        self.assertFalse(new_mounts["/etc/service/config-1.json"]["RW"])
