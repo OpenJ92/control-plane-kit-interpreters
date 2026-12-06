@@ -19,8 +19,7 @@ from control_plane_kit_core.planning import (
     ActivityId, ActivityPlan, ManagementBootstrapStage, ObserveManagementBootstrap,
     PlanGraphSide, resolve_management_observation, compile_graph_activity_plan,
     compile_managed_update_activity_plan, compile_retained_image_ingress_activity_plan,
-    compile_existing_runtime_bootstrap_activity_plan, compile_retained_image_declared_checks_activity_plan,
-    compile_retained_configuration_declared_checks_activity_plan,
+    compile_existing_runtime_bootstrap_activity_plan,
     AllocatePublicIngress, ReconcileNode, StartNode, StartRuntime, WaitForHealthy,
 )
 from control_plane_kit_core.products import ProductDescriptorCodec, ProductDescriptorDocument, ProductReference, ProviderRuntimePort
@@ -276,11 +275,22 @@ class DockerConnectorConnectionQualifier:
             return ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
         if self.profile is not ConnectorConnectionProfile.MANAGED_WRAPPER_V1:
             return None
-        if self.http_sample_executor is None and any(type(a.operation) is WaitForHealthy for a in plan.activities):
+        recognize = getattr(core, "match_retained_replacement_checks", None)
+        if recognize is None:
+            # The pinned distribution uses the existing Core compiler APIs.
+            if self.http_sample_executor is None and any(type(a.operation) is WaitForHealthy for a in plan.activities):
+                return None
+            if plan == core.compile_retained_image_declared_checks_activity_plan(current, desired):
+                return ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
+            if plan == core.compile_retained_configuration_declared_checks_activity_plan(current, desired):
+                return ConnectorConnectionQualification.RETAINED_CONTENT_UPDATE
             return None
-        if plan == compile_retained_image_declared_checks_activity_plan(current, desired):
+        matched = recognize(plan, current, desired)
+        if matched is None or (matched.check_ids and self.http_sample_executor is None):
+            return None
+        if matched.kind is core.RetainedReplacementKind.IMAGE:
             return ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
-        if plan == compile_retained_configuration_declared_checks_activity_plan(current, desired):
+        if matched.kind is core.RetainedReplacementKind.CONFIGURATION:
             return ConnectorConnectionQualification.RETAINED_CONTENT_UPDATE
         return None
 
