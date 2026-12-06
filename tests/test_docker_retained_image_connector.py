@@ -101,6 +101,12 @@ class RetainedImageConnectorTests(unittest.TestCase):
                     self.assert_no_io(world)
 
     def test_retained_declared_http_check_uses_the_original_wrapped_connector(self):
+        self._check_retained_http_transition(configuration_change=False)
+
+    def test_retained_configuration_http_check_uses_the_original_wrapped_connector(self):
+        self._check_retained_http_transition(configuration_change=True)
+
+    def _check_retained_http_transition(self, *, configuration_change):
         world = managed_world(retained=True, lazy=True)
         workload = world.current.graph.node("workload")
         wrapper, = (a for a in workload.configuration_artifacts if a.artifact_id == "workload-control")
@@ -119,6 +125,19 @@ class RetainedImageConnectorTests(unittest.TestCase):
                 PublicStaticEnvironmentBinding(HTTP_VERIFICATION_SAMPLES_CONFIGURATION_ENVIRONMENT, samples.target_path)))
         world.current = validate_graph(world.current.graph.update_node(workload))
         image_transition(world, compiler=core.compile_retained_image_declared_checks_activity_plan)
+        if configuration_change:
+            before = world.current.graph.node("workload")
+            after = world.desired.graph.node("workload")
+            settings = ConfigurationArtifact("settings", "/etc/workload/settings.json", ConfigurationMediaType.JSON, "{}")
+            after = replace(after, metadata={**after.metadata, "oci_image": before.metadata["oci_image"]},
+                configuration_artifacts=(*before.configuration_artifacts, settings),
+                public_environment=(*before.public_environment, PublicStaticEnvironmentBinding("SETTINGS_FILE", settings.target_path)))
+            world.desired = validate_graph(world.current.graph.update_node(after))
+            world.plan = core.compile_retained_configuration_declared_checks_activity_plan(world.current, world.desired)
+            self.assertTrue(world.plan.ready_for_execution)
+            activity, = (a for a in world.plan.activities if isinstance(a.operation, ObserveManagementBootstrap)
+                         and a.operation.stage is ManagementBootstrapStage.CONNECTOR_CONNECTED)
+            world.request = replace(world.request, activity_id=activity.activity_id, operation=activity.operation)
         self.assertFalse(core.compile_retained_image_ingress_activity_plan(world.current, world.desired).ready_for_execution)
         self.assertTrue(any(isinstance(a.operation, WaitForHealthy) for a in world.plan.activities))
 
@@ -134,7 +153,8 @@ class RetainedImageConnectorTests(unittest.TestCase):
         resolver.resolve = unused
         sampler = HttpSampleCheckExecutor(resolver, SignedGatewayHttpSampleClient(unused), unused, object())
         native = replace(native, http_sample_executor=sampler)
-        expected = module.ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
+        expected = (module.ConnectorConnectionQualification.RETAINED_CONTENT_UPDATE if configuration_change
+                    else module.ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE)
         self.assertIs(native.qualify_shape(**selection, product_document=world.document), expected)
         self.assertIs(native.qualify(**selection, material=world.material), expected)
         incomplete = ActivityPlan(tuple(a for a in world.plan.activities if not isinstance(a.operation, WaitForHealthy)))
