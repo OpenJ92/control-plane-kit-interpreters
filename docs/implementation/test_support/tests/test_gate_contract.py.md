@@ -1,6 +1,6 @@
 Source: [test_support/tests/test_gate_contract.py](../../../../test_support/tests/test_gate_contract.py). Maintain this companion with the source.
 
-The #261 package preflight requires the Core archive at `c34eb3d2299bdc68fc961fa965aea8e633866e53` and the `control-plane-kit-core` subdirectory. The owning gate uses the pinned package by default.
+The #2158 package preflight requires the Core archive at `4d8d38fde3394bdb42db9cbc4100a676c12f7c02` and the `control-plane-kit-core` subdirectory. The owning gate uses the pinned package by default.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge
