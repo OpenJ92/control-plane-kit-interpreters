@@ -256,7 +256,10 @@ def validate_selected_secret_grants(request, resolver):
     if material.secret_selections and resolver is None:
         raise SecretResolutionError(SecretResolutionCode.MISSING,
             "selected secret resolver is not configured")
-    for selection in material.secret_selections:
+    selections = set(material.secret_selections)
+    if request.configuration_predecessor is not None:
+        selections.update(request.configuration_predecessor.previous.secret_selections)
+    for selection in selections:
         selected_secret_grant_for(request.secret_resolution_grants, selection)
 
 

@@ -1,6 +1,7 @@
 """I186 finite hosted witness: actual configured runtime and receipt production."""
 from contextlib import ExitStack
 from dataclasses import replace
+import hashlib
 import json
 import os
 import re
@@ -195,8 +196,70 @@ def _socket_image_request(template, digest, *, incumbent=None, receipt=None):
         selection_fingerprint=secret_material_selection_fingerprint(request)),))
 
 
-def _installation_steps(requests, receipts, pair):
-    if pair is None:
+def _configuration_templates(requests):
+    """One unchanged image, one new file, and one version rotation on the same file use."""
+    from control_plane_kit_core.environment import PublicStaticEnvironmentBinding
+    from control_plane_kit_core.secret_version_grants import request_intent_commitment, secret_material_commitment
+
+    original, _, rotated = requests
+    material, = original.products
+    selected_file, = (value for value in material.product.runtime_contract.secret_deliveries
+                      if type(value) is SecretFileDelivery)
+    product = replace(material.product, runtime_contract=replace(material.product.runtime_contract,
+        secret_deliveries=(selected_file,)))
+    material = replace(material, product=product,
+        reference=ProductReference.from_document(ProductDescriptorCodec().encode_document(product)))
+    original_grant, = original.secret_resolution_grants
+    original = replace(original, products=(material,), secret_resolution_grants=())
+    original = replace(original, secret_resolution_grants=(replace(original_grant,
+        request_fingerprint=request_intent_commitment(original.descriptor()),
+        selection_fingerprint=secret_material_commitment(original.source.workspace_id, material)),))
+    start = _socket_image_request(original, product.image.digest)
+    previous, = start.products
+    artifact = replace(product.runtime_contract.configuration_artifacts[0], artifact_id="config-2",
+        target_path="/etc/cpk-fixture/health.json", content='{"enabled":true}')
+    new_contract = replace(previous.product.runtime_contract,
+        configuration_artifacts=(*previous.product.runtime_contract.configuration_artifacts, artifact))
+    desired = replace(previous, product=replace(previous.product, runtime_contract=new_contract),
+        public_environment=(PublicStaticEnvironmentBinding("HEALTH_SETTINGS", artifact.target_path),),
+        secret_selections=rotated.products[0].secret_selections)
+    added = replace(start.configuration_instances.instances[0], allocation_id="new-health-settings",
+        artifact_id=artifact.artifact_id, target_path=artifact.target_path, content_digest=artifact.content_digest)
+    successor = replace(rotated, source=replace(rotated.source, base_graph_id=start.source.desired_graph_id),
+        authority_ref=start.authority_ref, authority_deliveries=start.authority_deliveries,
+        products=(desired,), configuration_instances=ConfigurationInstanceSelection((*start.configuration_instances.instances, added)),
+        secret_resolution_grants=())
+    return start, successor
+
+
+def _configuration_successor(start, successor, receipt):
+    from control_plane_kit_core.runtime_effects import ConfigurationPredecessor
+    from control_plane_kit_core.secret_version_grants import request_intent_commitment, secret_material_commitment
+
+    source = successor.source
+    proof = ConfigurationPredecessor.for_materials(workspace_id=source.workspace_id, plan_id=source.plan_id,
+        base_graph_id=source.base_graph_id, desired_graph_id=source.desired_graph_id,
+        authority_ref=successor.authority_ref, previous=start.products[0], desired=successor.products[0],
+        previous_instances=start.configuration_instances, desired_instances=successor.configuration_instances,
+        prior_request_fingerprint=receipt.request_fingerprint, current_realization_fingerprint=receipt.current_realization_fingerprint)
+    request = replace(successor, configuration_predecessor=proof)
+    original_grant, = start.secret_resolution_grants
+    grants = tuple(replace(original_grant, selection=owner.secret_selections[0],
+        authorization_id="grant-" + owner.secret_selections[0].version_id,
+        correlation_id="lookup-" + owner.secret_selections[0].version_id,
+        operation_id=source.request_id, run_id=source.run_id.value, activity_id=request.activity_id.value,
+        effect_id=request.effect_id, request_fingerprint=request_intent_commitment(request.descriptor()),
+        selection_fingerprint=secret_material_commitment(source.workspace_id, owner))
+        for owner in (start.products[0], successor.products[0]))
+    return replace(request, secret_resolution_grants=grants)
+
+
+def _installation_steps(requests, receipts, pair, configuration_replacement=False):
+    if configuration_replacement:
+        start, successor = requests
+        yield start, "created"
+        yield _configuration_successor(start, successor, receipts[0]), "replaced"
+    elif pair is None:
         yield from zip(requests, ("created", "reused", "replaced"), strict=True)
     else:
         start = _socket_image_request(requests[0], pair[0].split("@")[1])
@@ -207,9 +270,14 @@ def _installation_steps(requests, receipts, pair):
         yield successor, "replaced"
 
 
-def run_installation_witness(client, sdk, image_reference, helper_image, *, selected_secrets=False, image_pair=None):
+def run_installation_witness(client, sdk, image_reference, helper_image, *, selected_secrets=False, image_pair=None, configuration_replacement=False):
     workspace = "cpk186-" + uuid4().hex
     requests = _requests(workspace, image_reference, selected_secrets=selected_secrets)
+    if configuration_replacement:
+        if image_pair is not None or not selected_secrets:
+            raise ValueError("configuration replacement needs one selected image and selected secrets")
+        requests = _configuration_templates(requests)
+    socket_access = image_pair is not None or configuration_replacement
     images = {}
     for reference in image_pair or (image_reference,):
         image = sdk.inspect_image(reference)
@@ -218,9 +286,9 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
             raise RuntimeError("installation fixture image provenance unavailable")
         images[reference] = image
     image = images[image_reference]
-    if image_pair is not None:
-        if (not selected_secrets or image_pair[0] != image_reference or len(images) != 2
-                or len({item.image_id for item in images.values()}) != 2
+    if socket_access:
+        if (not selected_secrets or (image_pair is not None and
+                (image_pair[0] != image_reference or len({item.image_id for item in images.values()}) != 2))
                 or any(item.secret_file_owner_uid() != 0 for item in images.values())
                 or any(item.configured_user != "" for item in images.values())):
             raise RuntimeError("retained image pair preflight failed")
@@ -228,7 +296,7 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
             attrs = client.images.get(reference).attrs
             config = attrs["Config"]
             health = config.get("Healthcheck")
-            if ((attrs.get("Os"), attrs.get("Architecture")) != ("linux", "amd64")
+            if (attrs.get("Os") != "linux" or (image_pair is not None and attrs.get("Architecture") != "amd64")
                     or config.get("Entrypoint") or (health is not None and health != {"Test": ["NONE"]})):
                 raise RuntimeError("retained image launch metadata does not match")
         socket = "/var/run/docker.sock"
@@ -241,10 +309,14 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
     resources = ConfigurationFixtureResources(client, workspace, image.image_id, helper_image,
         ownership_label="org.openj92.cpk.workspace")
     name, network = _container_name(requests[0], "receiver"), _network_name(requests[0], "docker")
-    allocations = (requests[0],) if image_pair else (requests[0], requests[2])
+    if configuration_replacement:
+        allocations = requests
+    else:
+        allocations = (requests[0],) if image_pair else (requests[0], requests[2])
     volumes = {configuration_volume_name(ref) for request in allocations for ref in request.configuration_instances.instances}
     secret_volumes = tuple(_secret_volume_name(request, "receiver",
-        request.products[0].product.runtime_contract.secret_deliveries[1],
+        next(delivery for delivery in request.products[0].product.runtime_contract.secret_deliveries
+             if type(delivery) is SecretFileDelivery),
         owner_uid=image.secret_file_owner_uid()) for request in allocations) if selected_secrets else ()
     volumes.update(secret_volumes)
     for manager, coordinate in ((client.containers, name), (client.networks, network),
@@ -290,7 +362,7 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
             raise RuntimeError("installation fixture workload out of scope")
         admit("reader", 2)
         return resources.create("reader", name, lambda: original_create(**kwargs),
-            labels=kwargs["labels"], reader_selection=(reference, images[reference].image_id) if image_pair else None)
+            labels=kwargs["labels"], reader_selection=(reference, images[reference].image_id) if socket_access else None)
 
     def create_helper(volume_name, *, readonly):
         if volume_name not in volumes:
@@ -301,7 +373,7 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
 
     def hardened_kwargs(**kwargs):
         result = _hardened_workload_kwargs(original_kwargs, kwargs)
-        if image_pair:
+        if socket_access:
             result["command"] = ["python", "-I", "-S", "-B", "-c", "import time; time.sleep(300)"]
         if selected_secrets:
             # Selected recipients retain the actual admitted image user.
@@ -333,7 +405,7 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
                     return SecretResolved(grant.selection.reference, SecretValue("disposable-" + grant.selection.version_id))
             interpreter = DockerRuntimeInterpreter(sdk, authorized_secret_resolver=Resolver() if selected_secrets else None)
             retained_file = None
-            for request, disposition in _installation_steps(requests, receipts, image_pair):
+            for request, disposition in _installation_steps(requests, receipts, image_pair, configuration_replacement):
                 image = images[request.products[0].product.image.execution_reference]
                 result = interpreter.execute(request)
                 emit(_runtime_diagnostic, disposition, result, counts)
@@ -392,11 +464,15 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
                     finally:
                         dns_sdk.close()
                 artifacts = {artifact.artifact_id: artifact for artifact in request.products[0].product.runtime_contract.configuration_artifacts}
-                if image_pair:
+                if socket_access:
                     assert docker_authority_conformance(observed,
                         expected_mounts=(DockerSdkBindMount(socket, socket, False),),
                         expected_groups=(socket_group,), client=sdk) is DockerAuthorityConformance.CONFORMANT
-                assert len(resource.attrs["Mounts"]) == 2 + int(selected_secrets) + int(image_pair is not None)
+                assert len(resource.attrs["Mounts"]) == len(artifacts) + int(selected_secrets) + int(socket_access)
+                if configuration_replacement and disposition == "replaced":
+                    assert "HEALTH_SETTINGS=/etc/cpk-fixture/health.json" in resource.attrs["Config"]["Env"]
+                    rotation = sdk.inspect_secret_file(secret_volumes[1])
+                    assert rotation is not None and rotation.content_digest == hashlib.sha256(b"disposable-version-b").hexdigest()
                 for ref in request.configuration_instances.instances:
                     mount = DockerSdkConfigurationMount(artifacts[ref.artifact_id], configuration_volume_name(ref))
                     actual = sdk.inspect_configuration_mount(identity, mount)
@@ -419,7 +495,10 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
                     assert sdk.inspect_container(identities[0]) is None
                 identities.append(identity)
                 receipts.append(receipt)
-            if image_pair:
+            if configuration_replacement:
+                assert (counts["network"], counts["volume"], counts["reader"]) == (1, 5, 2)
+                assert len(set(identities)) == 2 and len(set(observed_images)) == 1
+            elif image_pair:
                 assert (counts["network"], counts["volume"], counts["reader"]) == (1, 3, 2)
                 assert len(set(identities)) == 2 and 0 < counts["helper"] <= 21
             else:
@@ -440,7 +519,8 @@ def run_installation_witness(client, sdk, image_reference, helper_image, *, sele
         raise RuntimeError("installation fixture diagnostics unavailable")
     print(json.dumps({"installation_receipts": "passed", "sequence": [r.disposition.value for r in receipts],
         "selected_secret_receipts": selected_secrets,
-        "stable_reuse_identity": True if image_pair is None else "not-requested", "distinct_replacement_identity": True,
+        "configuration_replacement": configuration_replacement,
+        "stable_reuse_identity": "not-requested" if socket_access else True, "distinct_replacement_identity": True,
         "retained_image_pair": [
             {"reference": ref, "observed_image_id": image_id,
              "observed_incarnation": receipt.current_realization_fingerprint}

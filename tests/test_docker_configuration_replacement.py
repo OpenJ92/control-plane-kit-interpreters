@@ -475,3 +475,132 @@ class DockerConfigurationReplacementTests(unittest.TestCase):
                     self.assertTrue(old.attrs["State"]["Running"])
                     self.assertNotIn("secret_installation_receipt", result.evidence)
                 self.assertNotIn("private-version", repr(result))
+    def configuration_successor(self, original, receipt, *, rotate=False):
+        from control_plane_kit_core.environment import PublicStaticEnvironmentBinding
+        from control_plane_kit_core.runtime_effects import ConfigurationPredecessor
+
+        previous, = original.products
+        template = selected_request(reconcile=True, count=2)
+        artifacts = template.products[0].product.runtime_contract.configuration_artifacts
+        contract = replace(previous.product.runtime_contract, configuration_artifacts=artifacts)
+        selections = previous.secret_selections
+        if rotate:
+            selections = tuple(replace(selection, version_id="version-b") for selection in selections)
+        desired = replace(previous, product=replace(previous.product, runtime_contract=contract),
+            public_environment=(*previous.public_environment, PublicStaticEnvironmentBinding("EXTRA_SETTINGS", artifacts[1].target_path)),
+            secret_selections=selections)
+        source = replace(template.source, base_graph_id=original.source.desired_graph_id,
+            desired_graph_id="successor-graph", plan_id="replacement-plan")
+        proof = ConfigurationPredecessor.for_materials(
+            workspace_id=source.workspace_id, plan_id=source.plan_id, base_graph_id=source.base_graph_id,
+            desired_graph_id=source.desired_graph_id, authority_ref=original.authority_ref,
+            previous=previous, desired=desired, previous_instances=original.configuration_instances,
+            desired_instances=template.configuration_instances, prior_request_fingerprint=receipt["request_fingerprint"],
+            current_realization_fingerprint=receipt["current_realization_fingerprint"])
+        return replace(template, source=source, products=(desired,), authority_ref=original.authority_ref,
+            authority_deliveries=original.authority_deliveries, configuration_predecessor=proof)
+
+    def test_same_image_configuration_replacement_checks_incumbent_and_adds_one_mount(self):
+        raw, interpreter, original, old, receipt = self.installed_socket_holder()
+        request = self.configuration_successor(original, receipt)
+        before = len(raw.volumes.created)
+        with patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)):
+            result = interpreter.execute(request)
+        self.succeeded(result)
+        successor = raw.containers.resources[result.evidence["container"]]
+        self.assertTrue(old.removed)
+        self.assertNotEqual(old.attrs["Id"], successor.attrs["Id"])
+        self.assertEqual(len(raw.volumes.created), before + 1)
+        self.assertEqual(old.attrs["Image"], successor.attrs["Image"])
+        self.assertEqual(old.attrs["HostConfig"]["GroupAdd"], successor.attrs["HostConfig"]["GroupAdd"])
+        self.assertIn("EXTRA_SETTINGS=/etc/service/config-1.json", successor.attrs["Config"]["Env"])
+        old_mounts = {mount["Destination"]: mount for mount in old.attrs["Mounts"]}
+        new_mounts = {mount["Destination"]: mount for mount in successor.attrs["Mounts"]}
+        self.assertEqual(old_mounts["/etc/service/config-0.json"], new_mounts["/etc/service/config-0.json"])
+        self.assertEqual(old_mounts["/var/run/docker.sock"], new_mounts["/var/run/docker.sock"])
+        self.assertFalse(new_mounts["/etc/service/config-1.json"]["RW"])
+
+    def test_configuration_replacement_uses_separate_grants_for_rotated_secret(self):
+        from control_plane_kit_core.secrets import SecretFileDelivery
+        from control_plane_kit_core.products import ProductDescriptorCodec, ProductReference
+        from control_plane_kit_core.secret_version_grants import request_intent_commitment, secret_material_commitment
+        from test_docker_selected_secrets import request_for, selected_fixture
+
+        for grant_old in (False, True):
+            with self.subTest(grant_old=grant_old):
+                start = request_for(configuration=True)
+                original_grant, = start.secret_resolution_grants
+                material, = start.products
+                contract = material.product.runtime_contract
+                product = replace(material.product, runtime_contract=replace(contract, secret_deliveries=tuple(
+                    delivery for delivery in contract.secret_deliveries if type(delivery) is SecretFileDelivery)))
+                reference = ProductReference.from_document(ProductDescriptorCodec().encode_document(product))
+                previous = replace(material, product=product, reference=reference)
+                start = replace(start, products=(previous,), authority_ref=RuntimeAuthorityReference("local-docker"),
+                    secret_resolution_grants=())
+                start = replace(start, secret_resolution_grants=(replace(original_grant,
+                    request_fingerprint=request_intent_commitment(start.descriptor()),
+                    selection_fingerprint=secret_material_commitment(start.source.workspace_id, previous)),))
+                raw, sdk, interpreter, events, resolver = selected_fixture(start)
+                first = interpreter.execute(start)
+                self.succeeded(first)
+                old = raw.containers.resources[first.evidence["container"]]
+                successor = self.configuration_successor(start, first.evidence["configuration_installation_receipt"], rotate=True)
+                desired, = successor.products
+                owners = (previous, desired) if grant_old else (desired,)
+                grants = tuple(replace(original_grant, selection=owner.secret_selections[0],
+                    authorization_id="grant-" + owner.secret_selections[0].version_id,
+                    request_fingerprint=request_intent_commitment(successor.descriptor()),
+                    selection_fingerprint=secret_material_commitment(successor.source.workspace_id, owner),
+                    operation_id=successor.source.request_id, run_id=successor.source.run_id.value,
+                    activity_id=successor.activity_id.value, effect_id=successor.effect_id) for owner in owners)
+                request = replace(successor, secret_resolution_grants=grants)
+                resolver.calls.clear()
+                result = interpreter.execute(request)
+                if grant_old:
+                    self.succeeded(result)
+                    self.assertEqual({call.selection.version_id for call in resolver.calls}, {"version-a", "version-b"})
+                    self.assertTrue(old.removed)
+                    current = raw.containers.resources[result.evidence["container"]]
+                    self.assertIn("APP_TOKEN_FILE=/run/secrets/token", current.attrs["Config"]["Env"])
+                    target = "/run/secrets/token"
+                    old_mount, = [mount for mount in old.attrs["Mounts"] if mount["Destination"] == target]
+                    new_mount, = [mount for mount in current.attrs["Mounts"] if mount["Destination"] == target]
+                    self.assertNotEqual(old_mount["Name"], new_mount["Name"])
+                    self.assertEqual(result.evidence["secret_installation_receipt"]["disposition"], "replaced")
+                else:
+                    self.assertIs(result.kind, EffectResultKind.FAILED)
+                    self.assertFalse(old.removed)
+                    self.assertEqual(resolver.calls, [])
+                self.assertNotIn("private-version", repr(result))
+
+    def test_configuration_replacement_preserves_incumbent_on_conflict_or_late_drift(self):
+        from control_plane_kit_interpreters.docker.configuration import configuration_volume_name
+
+        for fault in ("foreign-allocation", "changed-incumbent", "altered-incarnation"):
+            with self.subTest(fault=fault):
+                raw, interpreter, original, old, receipt = self.installed_socket_holder()
+                if fault == "altered-incarnation":
+                    receipt = {**receipt, "current_realization_fingerprint": "f" * 64}
+                successor = self.configuration_successor(original, receipt)
+                old_reference, = original.configuration_instances.instances
+                added, = set(successor.configuration_instances.instances).difference({old_reference})
+                if fault == "foreign-allocation":
+                    raw.volumes.create(name=configuration_volume_name(added), labels={"owner": "elsewhere"})
+                prepare = type(interpreter)._prepare_node_container
+
+                def change_after_preparation(*args, **kwargs):
+                    prepared = prepare(*args, **kwargs)
+                    if fault == "changed-incumbent":
+                        raw.containers.volume_archives[configuration_volume_name(old_reference)].clear()
+                    return prepared
+
+                with (patch("control_plane_kit_interpreters.docker.runtime.os.stat", return_value=SimpleNamespace(st_gid=987)),
+                      patch.object(type(interpreter), "_prepare_node_container", change_after_preparation),
+                      patch.object(interpreter.client, "remove_container") as remove):
+                    result = interpreter.execute(successor)
+                self.assertIsNot(result.kind, EffectResultKind.SUCCEEDED)
+                remove.assert_not_called()
+                self.assertFalse(old.removed)
+                self.assertTrue(old.attrs["State"]["Running"])
+                self.assertNotIn("configuration_installation_receipt", result.evidence)

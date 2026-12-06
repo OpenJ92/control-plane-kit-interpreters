@@ -1,5 +1,10 @@
 Source: [tests/test_docker_configuration_replacement.py](../../../tests/test_docker_configuration_replacement.py).
 
+The same-image cases exercise the Docker entry point with a retained socket and a new
+read-only file. A stale incarnation, a conflicting new allocation or a change to the old
+file while staging must preserve the original container. The selected-file case requires a
+separate exact grant for each version and verifies the successor uses the new volume.
+
 The retained-image tests start a socket-bearing node, replace it using its actual
 installation receipt, and check that replay preserves the replacement. The opposing
 cases exercise an absent container, a different incarnation, changes to the image
