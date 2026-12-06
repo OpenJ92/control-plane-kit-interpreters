@@ -20,6 +20,7 @@ from control_plane_kit_core.planning import (
     PlanGraphSide, resolve_management_observation, compile_graph_activity_plan,
     compile_managed_update_activity_plan, compile_retained_image_ingress_activity_plan,
     compile_existing_runtime_bootstrap_activity_plan, compile_retained_image_declared_checks_activity_plan,
+    compile_retained_configuration_declared_checks_activity_plan,
     AllocatePublicIngress, ReconcileNode, StartNode, StartRuntime, WaitForHealthy,
 )
 from control_plane_kit_core.products import ProductDescriptorCodec, ProductDescriptorDocument, ProductReference, ProviderRuntimePort
@@ -252,21 +253,14 @@ class DockerConnectorConnectionQualifier:
                     or current.graph.nodes.get(node.node_id) != node
                     or resolved.ingress not in current.graph.public_ingresses):
                 raise ValueError
-            image_plan = compile_retained_image_ingress_activity_plan(current, desired)
-            if plan != image_plan and self.profile is ConnectorConnectionProfile.MANAGED_WRAPPER_V1:
-                image_plan = compile_retained_image_declared_checks_activity_plan(current, desired)
-                if (plan == image_plan and self.http_sample_executor is None
-                        and any(type(a.operation) is WaitForHealthy for a in plan.activities)):
-                    raise ValueError
-            if plan == image_plan and image_plan.ready_for_execution and image_plan.activities:
-                # Core owns the image relation and ordering. Bound this reader to
-                # the retained management path of the one affected workload.
-                replacement, = (value.operation for value in image_plan.activities
+            mode = self._retained_replacement_mode(plan, current, desired)
+            if mode is not None:
+                # The same original connector must still serve the affected runtime.
+                replacement, = (value.operation for value in plan.activities
                     if type(value.operation) is ReconcileNode)
                 affected = desired.graph.nodes[replacement.target.node_id]
                 if affected.runtime_id != runtime_id or affected.node_id in (gateway_id, node.node_id):
                     raise ValueError
-                mode = ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
             else:
                 compiled = compile_managed_update_activity_plan(current, desired)
                 if (plan != compiled or not compiled.ready_for_execution
@@ -274,6 +268,21 @@ class DockerConnectorConnectionQualifier:
                     raise ValueError
                 mode = ConnectorConnectionQualification.RETAINED_CONTENT_UPDATE
         return mode, resolved
+
+    def _retained_replacement_mode(self, plan, current, desired):
+        if not plan.ready_for_execution or not plan.activities:
+            return None
+        if plan == compile_retained_image_ingress_activity_plan(current, desired):
+            return ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
+        if self.profile is not ConnectorConnectionProfile.MANAGED_WRAPPER_V1:
+            return None
+        if self.http_sample_executor is None and any(type(a.operation) is WaitForHealthy for a in plan.activities):
+            return None
+        if plan == compile_retained_image_declared_checks_activity_plan(current, desired):
+            return ConnectorConnectionQualification.RETAINED_IMAGE_INGRESS_UPDATE
+        if plan == compile_retained_configuration_declared_checks_activity_plan(current, desired):
+            return ConnectorConnectionQualification.RETAINED_CONTENT_UPDATE
+        return None
 
     def _qualify(self, *, activity_id, plan, current, desired, material, authority_ref):
         if type(material) is not RuntimeProductMaterial:
