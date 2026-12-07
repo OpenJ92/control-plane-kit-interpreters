@@ -306,6 +306,7 @@ class DockerSdkVolumeMount:
     volume_name: str
     target_path: str
     read_only: bool
+    root_mounted: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -320,7 +321,6 @@ class DockerSdkResourceInspection:
     network_names: tuple[str, ...] = ()
     configured_user: str | None = None
     readonly_secret_mounts: tuple["DockerSdkSecretMount", ...] = ()
-    volume_mounts: tuple[DockerSdkVolumeMount, ...] | None = None
     bind_mounts: tuple["DockerSdkBindMount", ...] | None = None
     supplementary_groups: tuple[str, ...] | None = None
     configured_bind_mounts: tuple["DockerSdkConfiguredBindMount", ...] | None = None
@@ -329,6 +329,7 @@ class DockerSdkResourceInspection:
     network_attachments: tuple[DockerSdkNetworkAttachment, ...] | None = None
     started_at: str | None = field(default=None, repr=False, compare=False)
     network_container_ids: tuple[str, ...] | None = field(default=None, repr=False, compare=False)
+    volume_mounts: tuple[DockerSdkVolumeMount, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -1942,6 +1943,47 @@ def _connector_container(raw: Any, *, profile=ConnectorConnectionProfile.NATIVE_
         mount, started_at, sample, configuration_mount)
 
 
+def _volume_root_mount(attrs, name, target, read_only):
+    """Correlate effective volume with exactly one configured whole-volume bind."""
+    host = attrs.get("HostConfig") if isinstance(attrs, Mapping) else None
+    if not isinstance(host, Mapping):
+        return None
+    binds, mounts = host.get("Binds"), host.get("Mounts")
+    binds = [] if binds is None else binds
+    mounts = [] if mounts is None else mounts
+    if type(binds) is not list or type(mounts) is not list or len(binds) + len(mounts) > 64:
+        return None
+    candidates = []
+    for bind in binds:
+        if type(bind) is not str or len(bind) > 8192 or any(ord(c) < 32 for c in bind):
+            return None
+        parts = bind.split(":")
+        if len(parts) not in (2, 3):
+            return None
+        if parts[1] == target:
+            mode = parts[2] if len(parts) == 3 else "rw"
+            if mode not in ("rw", "ro"):
+                return None
+            candidates.append((parts[0], mode == "ro", True))
+    for mount in mounts:
+        if not isinstance(mount, Mapping):
+            return None
+        if mount.get("Target") != target:
+            continue
+        if mount.get("Type") != "volume" or type(mount.get("ReadOnly", False)) is not bool:
+            return None
+        options = mount.get("VolumeOptions", {})
+        if not isinstance(options, Mapping):
+            return None
+        subpath = options.get("Subpath", "")
+        if type(subpath) is not str or len(subpath) > 4096:
+            return None
+        candidates.append((mount.get("Source"), mount.get("ReadOnly", False), subpath == ""))
+    if len(candidates) != 1 or candidates[0][:2] != (name, read_only):
+        return None
+    return candidates[0][2]
+
+
 def _observed_volume_mounts(attrs: Any) -> tuple[DockerSdkVolumeMount, ...] | None:
     mounts = attrs.get("Mounts") if isinstance(attrs, Mapping) else None
     if type(mounts) is not list or len(mounts) > 64:
@@ -1963,7 +2005,9 @@ def _observed_volume_mounts(attrs: Any) -> tuple[DockerSdkVolumeMount, ...] | No
             name = mount.get("Name")
             if type(name) is not str or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,255}", name) is None:
                 return None
-            result.append(DockerSdkVolumeMount(name, target, not mount["RW"]))
+            read_only = not mount["RW"]
+            result.append(DockerSdkVolumeMount(name, target, read_only,
+                _volume_root_mount(attrs, name, target, read_only)))
     return tuple(result)
 
 

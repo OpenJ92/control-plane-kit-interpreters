@@ -27,3 +27,9 @@ malformed, duplicate-target or unsupported mount evidence. An empty tuple means
 an observed empty volume set. Bind mounts remain under their existing authority
 validator. Retained replacement consumes this field together with the existing
 local-volume metadata reader; mount names alone never attest continuity.
+
+The optional field is appended to preserve older positional constructors.
+Each observed volume also carries `root_mounted`: true only for one congruent
+configured whole-volume binding, false for an explicit subpath, unknown for
+missing/ambiguous evidence. This distinction is required only for retained data;
+existing readonly content-subpath verification remains its own owner.

@@ -151,3 +151,13 @@ administrator able to recreate indistinguishable metadata can defeat it. This
 is observable continuity under the selected Docker authority, not a data backup,
 cryptographic disk identity or protection from a malicious daemon. No new holder,
 cleanup or installed-service action is introduced.
+
+Review additionally requires whole-volume root evidence: effective mounts are
+correlated with exactly one matching `HostConfig.Binds` or `HostConfig.Mounts`
+entry. A retained `VolumeOptions.Subpath`, conflicting source/mode, duplicate
+configured target or absent configured evidence refuses before disruption.
+Public configuration and secret files retain their legitimate `content`
+subpaths. The volume metadata reader already requires the returned `Name` to
+match the requested exact name; a different returned name is not adopted.
+Post-create retained verification uses the existing installed-verification
+phase, so lost continuity after removing the incumbent is reported uncertain.

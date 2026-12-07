@@ -804,9 +804,10 @@ class DockerRuntimeInterpreter:
                 raise ConfigurationObservationUnknown()
             attempt.container_id = identity
             attempt.unknown_created_resource = False
-            if retained_data is not None and self._retained_data_witness(
-                    request, material, identity, mounts, secrets, owner_uid) != retained_data:
-                raise ConfigurationObservationUnknown()
+            if retained_data is not None:
+                attempt.phase = "installed-verification"
+                if self._retained_data_witness(request, material, identity, mounts, secrets, owner_uid) != retained_data:
+                    raise ConfigurationObservationUnknown()
             attempt.phase = "container-start"
             self.client.start_container(identity)
             attempt.action = "created" if inspection is None else "recreated"
@@ -1604,7 +1605,9 @@ class DockerRuntimeInterpreter:
         if container is None or container.container_id != identity or container.volume_mounts is None:
             raise ConfigurationObservationUnknown()
         actual = [(mount.volume_name, mount.target_path, mount.read_only) for mount in container.volume_mounts]
-        if sorted(actual) != sorted(expected):
+        if (sorted(actual) != sorted(expected) or any(
+                mount.root_mounted is not True for mount in container.volume_mounts
+                if mount.volume_name in volumes and mount.target_path == volumes[mount.volume_name])):
             raise _DockerInterpreterPreconditionError("docker.retained-data-mount-conflict", "Retained data mounts do not match")
         witnesses = []
         for name in sorted(volumes):

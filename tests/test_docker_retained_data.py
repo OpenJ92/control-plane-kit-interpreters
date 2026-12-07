@@ -8,11 +8,12 @@ from test_docker_sdk_client import FakeDockerClient, FakeDockerModule, FakeResou
 
 
 class RetainedMountInspectionTests(unittest.TestCase):
-    def observe(self, mounts):
+    def observe(self, mounts, host=None):
         raw = FakeDockerClient()
         resource = FakeResource('incumbent', image='pinned', running=True)
         resource.attrs['Id'] = 'a' * 64
         resource.attrs['Mounts'] = mounts
+        if host is not None: resource.attrs['HostConfig'] = host
         raw.containers.resources['incumbent'] = resource
         return DockerSdkClient(client=raw, docker_module=FakeDockerModule(raw)).inspect_container('incumbent')
 
@@ -25,6 +26,22 @@ class RetainedMountInspectionTests(unittest.TestCase):
         self.assertIsNotNone(mounts, 'missing bounded actual volume mount evidence')
         self.assertEqual([(m.volume_name, m.target_path, m.read_only) for m in mounts],
                          [('data', '/data', False), ('credential', '/credential', True)])
+
+    def test_data_root_requires_one_congruent_configured_binding(self):
+        observed = [{'Type': 'volume', 'Name': 'data', 'Destination': '/data', 'RW': True}]
+        configured = {'Type': 'volume', 'Source': 'data', 'Target': '/data', 'ReadOnly': False}
+        for host, root in (
+            ({'Binds': ['data:/data:rw']}, True),
+            ({'Mounts': [configured]}, True),
+            ({'Mounts': [{**configured, 'VolumeOptions': {'Subpath': 'other'}}]}, False),
+            ({'Binds': ['other:/data:rw']}, None),
+            ({'Binds': ['data:/data:ro']}, None),
+            ({'Binds': ['data:/data:rw', 'data:/data:rw']}, None),
+            ({'Binds': ['data:/data:rw'], 'Mounts': [configured]}, None),
+        ):
+            with self.subTest(host=host):
+                mount, = self.observe(observed, host).volume_mounts
+                self.assertEqual(getattr(mount, 'root_mounted', 'missing'), root)
 
     def test_malformed_volume_evidence_is_unknown_not_empty(self):
         base = {'Type': 'volume', 'Name': 'data', 'Destination': '/data', 'RW': True}
@@ -70,6 +87,8 @@ class RetainedReplacementTests(unittest.TestCase):
             return resource
         def container(image, **kwargs):
             resource = create_container(image, **kwargs)
+            resource.attrs['HostConfig']['Binds'] = [f"{name}:{mount['bind']}:{mount['mode']}"
+                for name, mount in kwargs.get('volumes', {}).items()]
             resource.attrs['Mounts'].extend({'Type': 'volume', 'Name': name,
                 'Destination': mount['bind'], 'RW': mount['mode'] == 'rw'}
                 for name, mount in kwargs.get('volumes', {}).items())
@@ -117,7 +136,7 @@ class RetainedReplacementTests(unittest.TestCase):
             start, old, receipt = request, current, result.evidence['configuration_installation_receipt']
 
     def test_missing_substituted_unexpected_or_wrong_mount_refuses_before_removal(self):
-        for fault in ('missing', 'substituted', 'mode', 'path', 'unexpected', 'foreign', 'driver', 'timestamp'):
+        for fault in ('missing', 'substituted', 'mode', 'path', 'unexpected', 'foreign', 'driver', 'timestamp', 'subpath', 'duplicate-configured', 'lookup-name'):
             with self.subTest(fault=fault):
                 raw, interpreter, start, old, receipt, name, grant = self.installed()
                 request = self.successor(start, receipt, grant, 'version-b')
@@ -127,6 +146,12 @@ class RetainedReplacementTests(unittest.TestCase):
                 elif fault == 'mode': mount['RW'] = False
                 elif fault == 'path': mount['Destination'] = '/other'
                 elif fault == 'unexpected': old.attrs['Mounts'].append({'Type': 'volume', 'Name': 'extra', 'Destination': '/extra', 'RW': True})
+                elif fault == 'subpath':
+                    old.attrs['HostConfig']['Binds'] = []
+                    old.attrs['HostConfig']['Mounts'].append({'Type': 'volume', 'Source': name,
+                        'Target': '/data', 'ReadOnly': False, 'VolumeOptions': {'Subpath': 'other'}})
+                elif fault == 'duplicate-configured': old.attrs['HostConfig']['Binds'] *= 2
+                elif fault == 'lookup-name': raw.volumes.resources[name].attrs['Name'] = 'other'
                 elif fault == 'driver': raw.volumes.resources[name].attrs['Driver'] = 'other'
                 elif fault == 'timestamp': raw.volumes.resources[name].attrs['CreatedAt'] = 'unknown'
                 else: raw.volumes.resources[name].attrs['Labels'] = {'owner': 'other'}
@@ -161,5 +186,7 @@ class RetainedReplacementTests(unittest.TestCase):
                 self.assertNotEqual(result.kind.value, 'succeeded')
                 self.assertEqual(sum(v['name'] == name for v in raw.volumes.created), 1, 'missing retained data was recreated')
                 if phase in ('before-preparation', 'preparation'): self.assertFalse(old.removed)
-                else: self.assertFalse(raw.containers.resources[old.name].started)
+                else:
+                    self.assertFalse(raw.containers.resources[old.name].started)
+                    self.assertEqual(result.kind.value, 'uncertain')
                 self.assertNotIn('configuration_installation_receipt', result.evidence)
