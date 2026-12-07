@@ -300,6 +300,15 @@ class DockerSdkNetworkAttachment:
 
 
 @dataclass(frozen=True)
+class DockerSdkVolumeMount:
+    """Bounded effective named-volume facts; not a volume-incarnation claim."""
+
+    volume_name: str
+    target_path: str
+    read_only: bool
+
+
+@dataclass(frozen=True)
 class DockerSdkResourceInspection:
     name: str
     running: bool
@@ -311,6 +320,7 @@ class DockerSdkResourceInspection:
     network_names: tuple[str, ...] = ()
     configured_user: str | None = None
     readonly_secret_mounts: tuple["DockerSdkSecretMount", ...] = ()
+    volume_mounts: tuple[DockerSdkVolumeMount, ...] | None = None
     bind_mounts: tuple["DockerSdkBindMount", ...] | None = None
     supplementary_groups: tuple[str, ...] | None = None
     configured_bind_mounts: tuple["DockerSdkConfiguredBindMount", ...] | None = None
@@ -1439,6 +1449,7 @@ class DockerSdkClient:
             ),
             configured_user=_configured_user(getattr(resource, "attrs", None)),
             readonly_secret_mounts=_readonly_secret_mounts(getattr(resource, "attrs", None)),
+            volume_mounts=_observed_volume_mounts(attrs) if include_runtime_identity else None,
             bind_mounts=(
                 _observed_bind_mounts(getattr(resource, "attrs", None))
                 if include_runtime_identity else None
@@ -1929,6 +1940,31 @@ def _connector_container(raw: Any, *, profile=ConnectorConnectionProfile.NATIVE_
         raise _ConnectorEvidenceRejection(_ConnectorEvidenceReason.SAMPLE_INVALID) from None
     return DockerSdkConnectorInspection(identity, name, attrs["Image"], labels, launch, network,
         mount, started_at, sample, configuration_mount)
+
+
+def _observed_volume_mounts(attrs: Any) -> tuple[DockerSdkVolumeMount, ...] | None:
+    mounts = attrs.get("Mounts") if isinstance(attrs, Mapping) else None
+    if type(mounts) is not list or len(mounts) > 64:
+        return None
+    result, targets = [], set()
+    for mount in mounts:
+        if not isinstance(mount, Mapping) or mount.get("Type") not in ("bind", "volume"):
+            return None
+        target = mount.get("Destination")
+        try:
+            _validate_absolute_path(target, "Docker mount destination")
+        except (ValueError, TypeError):
+            return None
+        if (len(target) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in target)
+                or target in targets or type(mount.get("RW")) is not bool):
+            return None
+        targets.add(target)
+        if mount["Type"] == "volume":
+            name = mount.get("Name")
+            if type(name) is not str or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,255}", name) is None:
+                return None
+            result.append(DockerSdkVolumeMount(name, target, not mount["RW"]))
+    return tuple(result)
 
 
 def _readonly_secret_mounts(attrs: Any) -> tuple[DockerSdkSecretMount, ...]:

@@ -20,3 +20,10 @@ The `sdk-create` diagnostic covers the whole call. The selected Docker extra per
 version range, so verify installed SDK behavior before attributing a failure to either
 operation. See the [StartNode diagnostics](../../../../../README.md#startnode-creation-diagnostics),
 [dependency declaration](../../../../../pyproject.toml) and [historical witness](../../../tests/live_docker_start_node_contract.py.md).
+
+`DockerSdkResourceInspection.volume_mounts` is the bounded complete effective
+named-volume list (name, destination, read-only mode), or `None` for incomplete,
+malformed, duplicate-target or unsupported mount evidence. An empty tuple means
+an observed empty volume set. Bind mounts remain under their existing authority
+validator. Retained replacement consumes this field together with the existing
+local-volume metadata reader; mount names alone never attest continuity.

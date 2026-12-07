@@ -117,7 +117,7 @@ class RetainedReplacementTests(unittest.TestCase):
             start, old, receipt = request, current, result.evidence['configuration_installation_receipt']
 
     def test_missing_substituted_unexpected_or_wrong_mount_refuses_before_removal(self):
-        for fault in ('missing', 'substituted', 'mode', 'path', 'unexpected', 'foreign'):
+        for fault in ('missing', 'substituted', 'mode', 'path', 'unexpected', 'foreign', 'driver', 'timestamp'):
             with self.subTest(fault=fault):
                 raw, interpreter, start, old, receipt, name, grant = self.installed()
                 request = self.successor(start, receipt, grant, 'version-b')
@@ -127,6 +127,8 @@ class RetainedReplacementTests(unittest.TestCase):
                 elif fault == 'mode': mount['RW'] = False
                 elif fault == 'path': mount['Destination'] = '/other'
                 elif fault == 'unexpected': old.attrs['Mounts'].append({'Type': 'volume', 'Name': 'extra', 'Destination': '/extra', 'RW': True})
+                elif fault == 'driver': raw.volumes.resources[name].attrs['Driver'] = 'other'
+                elif fault == 'timestamp': raw.volumes.resources[name].attrs['CreatedAt'] = 'unknown'
                 else: raw.volumes.resources[name].attrs['Labels'] = {'owner': 'other'}
                 before = len(raw.volumes.created)
                 result = interpreter.execute(request)
@@ -136,24 +138,28 @@ class RetainedReplacementTests(unittest.TestCase):
                 self.assertEqual(len(raw.volumes.created), before, 'preflight must not provision missing data or stage replacements')
 
     def test_late_volume_loss_is_not_recreated_and_never_starts_successor(self):
-        for phase in ('preparation', 'create'):
+        for phase in ('before-preparation', 'preparation', 'create', 'create-missing'):
             with self.subTest(phase=phase):
                 raw, interpreter, start, old, receipt, name, grant = self.installed()
                 request = self.successor(start, receipt, grant, 'version-b')
                 prepare = type(interpreter)._prepare_node_container
                 create = raw.containers.create
                 def prepared(*args, **kwargs):
+                    if phase == 'before-preparation': del raw.volumes.resources[name]
                     result = prepare(*args, **kwargs)
                     if phase == 'preparation': del raw.volumes.resources[name]
                     return result
                 def created(image, **kwargs):
                     result = create(image, **kwargs)
+                    if phase == 'create-missing' and kwargs.get('volumes', {}).get(name):
+                        del raw.volumes.resources[name]
                     if phase == 'create' and kwargs.get('volumes', {}).get(name):
                         raw.volumes.resources[name].attrs['CreatedAt'] = '2026-12-07T00:00:01Z'
                     return result
                 with patch.object(type(interpreter), '_prepare_node_container', prepared), patch.object(raw.containers, 'create', created):
                     result = interpreter.execute(request)
                 self.assertNotEqual(result.kind.value, 'succeeded')
-                if phase == 'preparation': self.assertFalse(old.removed)
+                self.assertEqual(sum(v['name'] == name for v in raw.volumes.created), 1, 'missing retained data was recreated')
+                if phase in ('before-preparation', 'preparation'): self.assertFalse(old.removed)
                 else: self.assertFalse(raw.containers.resources[old.name].started)
                 self.assertNotIn('configuration_installation_receipt', result.evidence)

@@ -126,3 +126,28 @@ workload sleeps with a read-only root, dropped capabilities and the actual
 socket available. The package suite and disposable runs qualify this
 interpreter and dependency combination. The integrated eight-node installation
 has its own approval and verification boundary.
+
+## Retained data during a protected-file rotation (#2168)
+
+A configuration predecessor with retained-data mounts uses the same declared
+resource IDs and destinations on both sides. Docker reads the complete effective
+volume mount set by actual container ID; declared writable data and readonly
+configuration/secret mounts must match exactly. Extra, missing, wrong-source,
+wrong-destination or wrong-mode volumes refuse the transition.
+
+Before staging and immediately before removing the incumbent, the interpreter
+correlates each retained volume's name, creation time, complete ownership labels
+and local driver/storage evidence. The shared preparation method is explicitly
+forbidden from creating missing retained volumes for this replacement. After
+successor creation, it checks the same evidence before starting that container,
+and again before producing successful installation evidence. Late drift can
+leave the old container removed and the new container created but unstarted;
+that is uncertain/failed work, never permission to recreate data or auto-retry.
+
+Docker has no immutable named-volume ID or atomic inspect-and-bind operation.
+Name or creation time alone is not treated as identity. The joint witness detects
+ordinary name reuse, including Docker auto-creation losing ownership, but a daemon
+administrator able to recreate indistinguishable metadata can defeat it. This
+is observable continuity under the selected Docker authority, not a data backup,
+cryptographic disk identity or protection from a malicious daemon. No new holder,
+cleanup or installed-service action is introduced.

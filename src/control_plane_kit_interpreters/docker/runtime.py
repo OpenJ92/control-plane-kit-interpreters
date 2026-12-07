@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -666,6 +667,7 @@ class DockerRuntimeInterpreter:
         configuration_predecessor = request.configuration_predecessor
         predecessor = configuration_predecessor or request.retained_image_predecessor
         retained_mounts = None
+        retained_data = None
         if predecessor is not None and inspection is None:
             raise _DockerInterpreterPreconditionError(
                 "docker.replacement-predecessor-conflict", "The approved predecessor is absent")
@@ -723,6 +725,11 @@ class DockerRuntimeInterpreter:
                 else _resolve_product_secret_deliveries(prior, request, self.authorized_secret_resolver, None))
             prior_uid = self._preflight_secret_files(request, prior, prior_secrets, prior_image)
             self._verify_secret_recipient(request, prior, prior_secrets, prior_uid, prior_image, inspection.container_id)
+        if configuration_predecessor is not None and material.product.runtime_contract.retained_data_mounts:
+            if prior.product.runtime_contract.retained_data_mounts != material.product.runtime_contract.retained_data_mounts:
+                raise _DockerInterpreterPreconditionError("docker.retained-data-conflict", "Retained data declarations changed")
+            retained_data = self._retained_data_witness(request, prior, inspection.container_id,
+                retained_mounts, prior_secrets, prior_uid)
         auth_config = _image_pull_auth_config(material, request,
             self.authorized_secret_resolver, self.image_pull_credentials)
         admitted_image = self._admit_start_node_image(material, auth_config)
@@ -764,7 +771,7 @@ class DockerRuntimeInterpreter:
             attempt.phase = "container-preparation"
             prepared = self._prepare_node_container(request, material, labels, secrets,
                 owner_uid=owner_uid, configuration_mounts=mounts if attempt.correlation is not None else None,
-                attempt=attempt)
+                attempt=attempt, require_retained_data=retained_data is not None)
             mounts = prepared.configuration_mounts
             if inspection is not None:
                 # Fresh exact-ID evidence must still equal the admitted old
@@ -773,6 +780,9 @@ class DockerRuntimeInterpreter:
                     retained_configuration_mounts(self.client, prior, prior_instances, inspection.container_id)
                     if verify_prior_recipient:
                         self._verify_secret_recipient(request, prior, prior_secrets, prior_uid, prior_image, inspection.container_id)
+                if retained_data is not None and self._retained_data_witness(
+                        request, prior, inspection.container_id, retained_mounts, prior_secrets, prior_uid) != retained_data:
+                    raise ConfigurationObservationUnknown()
                 current = self.client.inspect_container(inspection.container_id)
                 if current != inspection:
                     raise ConfigurationObservationUnknown()
@@ -794,6 +804,9 @@ class DockerRuntimeInterpreter:
                 raise ConfigurationObservationUnknown()
             attempt.container_id = identity
             attempt.unknown_created_resource = False
+            if retained_data is not None and self._retained_data_witness(
+                    request, material, identity, mounts, secrets, owner_uid) != retained_data:
+                raise ConfigurationObservationUnknown()
             attempt.phase = "container-start"
             self.client.start_container(identity)
             attempt.action = "created" if inspection is None else "recreated"
@@ -806,6 +819,9 @@ class DockerRuntimeInterpreter:
             network_name=network_name, require_running=True,
             allow_prior_plan=reconcile, allow_prior_graph=reconcile)
         _require_node_container_authority(observed, authority_delivery, self.client, final=True)
+        if retained_data is not None and self._retained_data_witness(
+                request, material, attempt.container_id, mounts, secrets, owner_uid) != retained_data:
+            raise ConfigurationObservationUnknown()
         installed_configuration_matches(self.client, attempt.container_id, mounts)
         if attempt.secret_correlation is not None or configuration_predecessor is not None:
             self._verify_secret_recipient(request, material, secrets, owner_uid, admitted_image, attempt.container_id)
@@ -1573,6 +1589,39 @@ class DockerRuntimeInterpreter:
             port_bindings=(),
         )
 
+    def _retained_data_witness(self, request, material, identity, configuration_mounts, secrets, owner_uid):
+        """Read only: joint volume evidence and the complete effective mount set."""
+        declarations = material.product.runtime_contract.retained_data_mounts
+        volumes = {_volume_name(request, material.node_id, mount.resource_id): mount.target_path
+                   for mount in declarations}
+        if len(volumes) != len(declarations):
+            raise _DockerInterpreterPreconditionError("docker.retained-data-conflict", "Retained data is ambiguous")
+        expected = [(name, target, False) for name, target in volumes.items()]
+        expected.extend((mount.volume_name, mount.artifact.target_path, True) for mount in configuration_mounts)
+        expected.extend((_secret_volume_name(request, material.node_id, secret, owner_uid=owner_uid),
+                         secret.target_path, True) for secret in secrets.files)
+        container = self.client.inspect_container(identity)
+        if container is None or container.container_id != identity or container.volume_mounts is None:
+            raise ConfigurationObservationUnknown()
+        actual = [(mount.volume_name, mount.target_path, mount.read_only) for mount in container.volume_mounts]
+        if sorted(actual) != sorted(expected):
+            raise _DockerInterpreterPreconditionError("docker.retained-data-mount-conflict", "Retained data mounts do not match")
+        witnesses = []
+        for name in sorted(volumes):
+            volume = self.client.inspect_configuration_volume(name)
+            if volume is None:
+                raise _DockerInterpreterPreconditionError("docker.retained-data-missing", "Retained data is unavailable")
+            _require_node_owner(volume.labels, _node_labels(request, material), "retained volume")
+            if not volume.local_storage or volume.labels.get(f"{_LABEL_PREFIX}.volume.kind") != "retained-data":
+                raise _DockerInterpreterPreconditionError("docker.retained-data-conflict", "Retained data ownership is unavailable")
+            try:
+                if datetime.fromisoformat(volume.created_at.replace("Z", "+00:00")).tzinfo is None:
+                    raise ValueError
+            except ValueError:
+                raise ConfigurationObservationUnknown() from None
+            witnesses.append(volume)
+        return tuple(witnesses)
+
     def _prepare_node_container(
         self,
         request: RuntimeEffectRequest,
@@ -1583,6 +1632,7 @@ class DockerRuntimeInterpreter:
         owner_uid: int = 0,
         configuration_mounts: tuple[DockerSdkConfigurationMount, ...] | None = None,
         attempt: ConfigurationAttempt | None = None,
+        require_retained_data: bool = False,
     ) -> _NodeContainerCreateMaterial:
         contract = material.product.runtime_contract
         retained_volumes = {
@@ -1628,6 +1678,8 @@ class DockerRuntimeInterpreter:
             }
             inspection = self.client.inspect_volume(volume_name)
             if inspection is None:
+                if require_retained_data:
+                    raise _DockerInterpreterPreconditionError("docker.retained-data-missing", "Retained data is unavailable")
                 self.client.create_volume(name=volume_name, labels=volume_labels)
             else:
                 _require_node_owner(inspection.labels, volume_labels, "retained volume")
