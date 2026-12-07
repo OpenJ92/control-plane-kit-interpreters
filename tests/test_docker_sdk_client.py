@@ -1317,6 +1317,7 @@ assert "docker" not in sys.modules
         self.assertEqual(
             inspection,
             _known_empty_authority(DockerSdkResourceInspection(
+                volume_mounts=(),
                 name="web",
                 running=True,
                 image="ghcr.io/openj92/example@sha256:abc",

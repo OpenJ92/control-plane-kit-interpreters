@@ -1,6 +1,6 @@
 Source: [pyproject.toml](../../pyproject.toml). Maintain this companion with the source.
 
-Interpreters #2158 selects Core `4d8d38fde3394bdb42db9cbc4100a676c12f7c02`. Its test extra installs Secrets `b163429490ce38e703a200eb582bdc1beaa22902`, which selects that Core and SDK `11565825a948582c5bac6d1af4d739c93ba8fdb3`. The runtime package requires only Core before extras are selected.
+Interpreters PR #267 selects Core `0d4f13447a3b6159348cf113c4478a8114d9b8e7`. Its test extra installs Secrets `fddd81aca37188f3bf8a4345f652a71bf0d089e6`, which selects that Core and SDK `97677012e22908fcad6c1961474d1a53035be68d`. The runtime package requires only Core before extras are selected.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge

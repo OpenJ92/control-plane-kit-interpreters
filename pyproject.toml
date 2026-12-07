@@ -13,7 +13,7 @@ authors = [
   { name = "OpenJ92" }
 ]
 dependencies = [
-  "control-plane-kit-core @ https://github.com/OpenJ92/control-plane-kit/archive/4d8d38fde3394bdb42db9cbc4100a676c12f7c02.zip#subdirectory=control-plane-kit-core",
+  "control-plane-kit-core @ https://github.com/OpenJ92/control-plane-kit/archive/0d4f13447a3b6159348cf113c4478a8114d9b8e7.zip#subdirectory=control-plane-kit-core",
 ]
 
 [project.optional-dependencies]
@@ -41,7 +41,7 @@ gateway = [
   "PyJWT[crypto]>=2.10,<3",
 ]
 test = [
-  "control-plane-kit-secrets[test] @ https://github.com/OpenJ92/control-plane-kit-secrets/archive/b163429490ce38e703a200eb582bdc1beaa22902.zip",
+  "control-plane-kit-secrets[test] @ https://github.com/OpenJ92/control-plane-kit-secrets/archive/fddd81aca37188f3bf8a4345f652a71bf0d089e6.zip",
   "docker>=7.1",
   "requests>=2.26.0",
   "dnspython>=2.7,<3",
