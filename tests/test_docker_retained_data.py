@@ -25,7 +25,19 @@ class RetainedMountInspectionTests(unittest.TestCase):
         mounts = getattr(observed, 'volume_mounts', None)
         self.assertIsNotNone(mounts, 'missing bounded actual volume mount evidence')
         self.assertEqual([(m.volume_name, m.target_path, m.read_only) for m in mounts],
-                         [('data', '/data', False), ('credential', '/credential', True)])
+                         [('credential', '/credential', True), ('data', '/data', False)])
+
+    def test_predecessor_inspection_tolerates_only_reordering_of_the_same_volumes(self):
+        mounts = [
+            {"Type": "volume", "Name": "receiver", "Destination": "/config/receiver", "RW": False},
+            {"Type": "volume", "Name": "settings", "Destination": "/config/settings", "RW": False},
+        ]
+        host = {"Mounts": [{"Type": "volume", "Source": m["Name"], "Target": m["Destination"],
+                            "ReadOnly": True, "VolumeOptions": {"Subpath": "content"}} for m in mounts]}
+        initial = self.observe(mounts, host)
+        changed = [dict(mounts[0], RW=True), mounts[1]]
+        self.assertNotEqual(initial, self.observe(changed, host))
+        self.assertEqual(initial, self.observe(list(reversed(mounts)), host))
 
     def test_data_root_requires_one_congruent_configured_binding(self):
         observed = [{'Type': 'volume', 'Name': 'data', 'Destination': '/data', 'RW': True}]
