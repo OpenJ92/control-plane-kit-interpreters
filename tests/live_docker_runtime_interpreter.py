@@ -9,7 +9,6 @@ from dataclasses import replace
 from uuid import uuid4
 from unittest.mock import patch
 
-from docker.errors import NotFound
 from control_plane_kit_core.environment import PublicStaticEnvironmentBinding
 
 from control_plane_kit_core.algebra import BlockSockets, ProviderSocket
@@ -157,12 +156,9 @@ def run_environment_replacement(client, sdk, canonical):
                 assert workload.status == "running"
                 _expect_greeting(peer, expected)
         assert len(set(incarnation_ids)) == 2
-        try:
-            client.containers.get(incarnation_ids[0])
-        except NotFound:
-            pass
-        else:
-            raise AssertionError("the superseded container still exists")
+        assert not client.containers.list(all=True, filters={"id": incarnation_ids[0]}), (
+            "the superseded container still exists"
+        )
     finally:
         resources.cleanup()
     print(json.dumps({"environment_replacement": "passed", "greeting_via_alias": True,
