@@ -2008,7 +2008,8 @@ def _observed_volume_mounts(attrs: Any) -> tuple[DockerSdkVolumeMount, ...] | No
             read_only = not mount["RW"]
             result.append(DockerSdkVolumeMount(name, target, read_only,
                 _volume_root_mount(attrs, name, target, read_only)))
-    return tuple(result)
+    # Docker enumerates effective mounts from a map. Destination is unique above.
+    return tuple(sorted(result, key=lambda mount: mount.target_path))
 
 
 def _readonly_secret_mounts(attrs: Any) -> tuple[DockerSdkSecretMount, ...]:
