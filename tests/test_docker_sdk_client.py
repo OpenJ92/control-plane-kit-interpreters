@@ -221,10 +221,12 @@ class FakeManager:
     def get(self, name: str) -> FakeResource:
         if self.get_error is not None:
             raise self.get_error
-        try:
+        if name in self.resources:
             return self.resources[name]
-        except KeyError as error:
-            raise FakeNotFound(name) from error
+        for resource in self.created_containers:
+            if resource.attrs.get("Id") == name and not resource.removed:
+                return resource
+        raise FakeNotFound(name)
 
     def create(self, *, name: str, labels: dict[str, str]) -> FakeResource:
         resource = FakeResource(name, labels=labels)
@@ -241,6 +243,7 @@ class FakeManager:
             running=False,
             private_addresses={str(network): ""} if network is not None else {},
         )
+        resource.attrs["Id"] = format(len(self.created_containers) + 1, "064x")
         resource.attrs["HostConfig"] = {
             "Mounts": list(kwargs.get("mounts", [])),
             "GroupAdd": kwargs.get("group_add"),
@@ -1584,6 +1587,8 @@ assert "docker" not in sys.modules
                 {
                     "image": "ghcr.io/openj92/example@sha256:abc",
                     "detach": True,
+                    "network": "cpk-net",
+                    "networking_config": {"cpk-net": {"Aliases": ["web", "api"]}},
                     "name": "web",
                     "environment": {"PORT": "8080"},
                     "labels": {"cpk.workspace": "w"},
@@ -1614,7 +1619,7 @@ assert "docker" not in sys.modules
         )
         self.assertEqual(
             fake_client.networks.resources["cpk-net"].connections,
-            [{"container": "web", "aliases": ["web", "api"]}],
+            [],
         )
         self.assertTrue(fake_client.containers.resources["web"].started)
 

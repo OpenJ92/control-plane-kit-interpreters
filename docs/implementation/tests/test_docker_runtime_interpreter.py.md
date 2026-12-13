@@ -13,3 +13,7 @@ missing-policy failures and0 errors, preserving563 prior green methods.
 Independent acceptance6317675525 precedes source; targets stay unchanged into
 full validation. Earlier statements about unexecuted targets describe the
 initial target-only checkpoint, not current evidence.
+
+An existing node on both the workspace network and the default bridge blocks
+ordinary environment reconciliation. The interpreter returns a network conflict
+before removing the predecessor or starting a replacement.

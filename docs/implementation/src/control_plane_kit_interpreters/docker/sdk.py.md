@@ -33,3 +33,11 @@ Each observed volume also carries `root_mounted`: true only for one congruent
 configured whole-volume binding, false for an explicit subpath, unknown for
 missing/ambiguous evidence. This distinction is required only for retained data;
 existing readonly content-subpath verification remains its own owner.
+
+Ordinary reconciliation uses the same Docker create request as initial startup.
+The request selects the workspace network and declares the node aliases on that
+endpoint before Docker creates the container. The adapter starts the canonical
+container ID returned by that creation. If the response lacks a canonical ID,
+creation may already have taken effect and the adapter stops there. A name lookup
+could select a different container. The runtime still checks the complete network
+set when inspecting the predecessor and the replacement.

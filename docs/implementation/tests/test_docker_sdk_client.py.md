@@ -24,3 +24,6 @@ Meridian found that default dataclass equality would make these new fields alter
 the existing destructive replacement guard. The correction excludes both new
 metadata fields from ordinary equality. Tests compare the fields explicitly and
 also preserve the old snapshot equality, without adding a lifecycle policy.
+
+Ordinary startup specifies the network and endpoint aliases in the create call.
+The SDK test checks both fields and that the adapter makes no later connect call.
