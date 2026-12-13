@@ -2310,14 +2310,17 @@ class DockerRuntimeInterpreterTests(unittest.TestCase):
         interpreter = DockerRuntimeInterpreter(sdk)
         request = _request(StartNode(NodeTarget("api")))
         self.assertIs(interpreter.execute(request).kind, EffectResultKind.SUCCEEDED)
-        container = raw.containers.created_containers[-1]
+        before = tuple(raw.containers.created_containers)
+        container = before[-1]
         container.attrs["NetworkSettings"]["Networks"]["bridge"] = {"IPAddress": "172.17.0.2"}
         changed = _material(_product(), public_environment=(PublicStaticEnvironmentBinding("PORT", "9090"),))
-        result = interpreter.execute(replace(request, operation=ReconcileNode(NodeTarget("api")), products=(changed,)))
+        with patch.object(sdk, "start_container", wraps=sdk.start_container) as start:
+            result = interpreter.execute(replace(request, operation=ReconcileNode(NodeTarget("api")), products=(changed,)))
+        start.assert_not_called()
         self.assertIs(result.kind, EffectResultKind.FAILED)
         self.assertEqual(result.failure.code, "docker.container-network-conflict")
         self.assertFalse(container.force_removed)
-        self.assertEqual(raw.containers.created_containers, [container])
+        self.assertEqual(tuple(raw.containers.created_containers), before)
         self.assertEqual(result.observations, ())
 
     def test_reconcile_matching_fingerprint_does_not_override_foreign_ownership(self):
