@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from control_plane_kit_core.operations.run_identity import RunId
-
 import json
 from dataclasses import replace
-from uuid import uuid4
 from unittest.mock import patch
-
-from control_plane_kit_core.environment import PublicStaticEnvironmentBinding
+from uuid import uuid4
 
 from control_plane_kit_core.algebra import BlockSockets, ProviderSocket
+from control_plane_kit_core.environment import PublicStaticEnvironmentBinding
+from control_plane_kit_core.operations.run_identity import RunId
 from control_plane_kit_core.operations.execution import EffectResultKind
 from control_plane_kit_core.planning import (
     ActivityId,
@@ -20,6 +18,7 @@ from control_plane_kit_core.planning import (
     RuntimeTarget,
     StartNode,
     StartRuntime,
+    WaitForHealthy,
 )
 from control_plane_kit_core.products import (
     ContainerServerProduct,
@@ -38,6 +37,7 @@ from control_plane_kit_core.runtime_effects import (
     RuntimeProductMaterial,
 )
 from control_plane_kit_core.types import Protocol, RuntimeKind
+from control_plane_kit_core.verification import HttpCheck, VerificationContract, VerificationOutcome
 
 from control_plane_kit_interpreters.docker import (
     DockerRuntimeInterpreter,
@@ -50,6 +50,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 class Greeting(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/health/ready":
+            self.send_response(200)
+            self.end_headers()
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(os.environ['GREETING'].encode())
@@ -86,20 +90,31 @@ def run_environment_replacement(client, sdk, canonical):
     from control_plane_kit_interpreters.docker.runtime import _container_name, _network_name, _runtime_labels
 
     workspace = "cpk270-" + uuid4().hex
-    product = replace(_material().product,
+    ready = HttpCheck(check_id="ready", provider_socket="internal", path="/health/ready")
+    product = replace(
+        _material().product,
         image=OciImageReference("docker.io", "library/python", canonical.split("@", 1)[1]),
         runtime_contract=ProductRuntimeContract(
             sockets=BlockSockets(providers=(ProviderSocket("internal", Protocol.HTTP),)),
-            provider_ports=(ProviderRuntimePort("internal", 8080),)))
+            provider_ports=(ProviderRuntimePort("internal", 8080),),
+            verification=VerificationContract((ready,)),
+        ),
+    )
     descriptor = ProductDescriptorCodec().encode_document(product)
-    material = replace(_material(), product=product,
-        reference=ProductReference(product.identity, ProductDescriptorDigest(descriptor.content_digest)))
+    material = replace(
+        _material(),
+        product=product,
+        reference=ProductReference(product.identity, ProductDescriptorDigest(descriptor.content_digest)),
+    )
 
     def request(operation, greeting, before, after):
-        invocation = _request(operation, products=(replace(material, public_environment=(
-            PublicStaticEnvironmentBinding("GREETING", greeting),)),))
-        return replace(invocation, source=replace(invocation.source,
-            workspace_id=workspace, plan_id="plan-" + after, base_graph_id=before, desired_graph_id=after))
+        configured = replace(material, public_environment=(PublicStaticEnvironmentBinding("GREETING", greeting),))
+        invocation = _request(operation, products=(configured,))
+        source = replace(
+            invocation.source, workspace_id=workspace, plan_id="plan-" + after,
+            base_graph_id=before, desired_graph_id=after,
+        )
+        return replace(invocation, source=source)
 
     start = request(StartNode(NodeTarget("api")), "Hello World", "empty", "world")
     change = request(ReconcileNode(NodeTarget("api")), "Hello Jacob", "world", "jacob")
@@ -136,6 +151,8 @@ def run_environment_replacement(client, sdk, canonical):
             user="10006:10008", cap_drop=["ALL"], security_opt=["no-new-privileges"],
             command=["python", "-B", "-c", "import time; time.sleep(120)"]), labels=peer_labels)
         peer.start()
+        peer.reload()
+        peer_started_at = peer.attrs["State"]["StartedAt"]
         interpreter = DockerRuntimeInterpreter(sdk)
         with patch.object(type(client.containers), "create", new=create_workload):
             for effect, expected in ((start, "Hello World"), (change, "Hello Jacob")):
@@ -155,6 +172,14 @@ def run_environment_replacement(client, sdk, canonical):
                 assert "api" in networks[network]["Aliases"]
                 assert workload.status == "running"
                 _expect_greeting(peer, expected)
+        check = request(WaitForHealthy(NodeTarget("api")), "Hello Jacob", "world", "jacob")
+        verified = interpreter.execute(check)
+        assert verified.kind is EffectResultKind.SUCCEEDED, verified.descriptor()
+        assert verified.evidence["action"] == "verified-healthy"
+        observation, = verified.observations
+        assert observation.outcome is VerificationOutcome.PASSED
+        peer.reload()
+        assert peer.status == "running" and peer.attrs["State"]["StartedAt"] == peer_started_at
         assert len(set(incarnation_ids)) == 2
         assert not client.containers.list(all=True, filters={"id": incarnation_ids[0]}), (
             "the superseded container still exists"
@@ -162,7 +187,7 @@ def run_environment_replacement(client, sdk, canonical):
     finally:
         resources.cleanup()
     print(json.dumps({"environment_replacement": "passed", "greeting_via_alias": True,
-        "single_runtime_network": True, "residue": "absent"}))
+        "declared_http_check": "passed", "single_runtime_network": True, "residue": "absent"}))
 
 
 def main() -> None:

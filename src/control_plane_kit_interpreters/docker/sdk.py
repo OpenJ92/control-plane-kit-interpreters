@@ -1001,8 +1001,11 @@ class DockerSdkClient:
         supplementary_groups: Sequence[str] = (),
         port_bindings: Sequence[DockerSdkPortBinding] = (),
     ) -> None:
-        kwargs = self._container_create_kwargs(
+        identity = self.create_container(
             name=name,
+            image=image,
+            network=network,
+            aliases=aliases,
             environment=environment,
             labels=labels,
             volumes=volumes,
@@ -1013,9 +1016,9 @@ class DockerSdkClient:
             supplementary_groups=supplementary_groups,
             port_bindings=port_bindings,
         )
-        container = self._client().containers.create(image, **kwargs)
-        self._client().networks.get(network).connect(container, aliases=list(aliases))
-        container.start()
+        if identity is None:
+            raise RuntimeError("Docker did not return the identity of the created container")
+        self.start_container(identity)
 
     def _container_create_kwargs(
         self,

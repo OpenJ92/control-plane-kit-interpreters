@@ -17,3 +17,6 @@ and ordinary real witnesses. Those witnesses are regression evidence, not proof
 that this new SDK return is wired into replacement. I177-B2 must use the captured
 ID for start and installed-material checks, refuse unknown identity after create,
 and preserve truthful uncertainty and whole-invocation completion semantics.
+
+The ordinary run path additionally exercises exact-ID startup after successful
+creation, and a missing-ID response after which the one created container stays stopped.

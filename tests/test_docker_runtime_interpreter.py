@@ -2304,6 +2304,22 @@ class DockerRuntimeInterpreterTests(unittest.TestCase):
                     stat.assert_not_called()
                     self.assertEqual(raw.containers.created, [])
 
+    def test_reconcile_refuses_existing_extra_network_before_replacement(self):
+        raw = FakeDockerClient()
+        sdk = DockerSdkClient(client=raw, docker_module=FakeDockerModule(raw))
+        interpreter = DockerRuntimeInterpreter(sdk)
+        request = _request(StartNode(NodeTarget("api")))
+        self.assertIs(interpreter.execute(request).kind, EffectResultKind.SUCCEEDED)
+        container = raw.containers.created_containers[-1]
+        container.attrs["NetworkSettings"]["Networks"]["bridge"] = {"IPAddress": "172.17.0.2"}
+        changed = _material(_product(), public_environment=(PublicStaticEnvironmentBinding("PORT", "9090"),))
+        result = interpreter.execute(replace(request, operation=ReconcileNode(NodeTarget("api")), products=(changed,)))
+        self.assertIs(result.kind, EffectResultKind.FAILED)
+        self.assertEqual(result.failure.code, "docker.container-network-conflict")
+        self.assertFalse(container.force_removed)
+        self.assertEqual(raw.containers.created_containers, [container])
+        self.assertEqual(result.observations, ())
+
     def test_reconcile_matching_fingerprint_does_not_override_foreign_ownership(self):
         raw = FakeDockerClient()
         sdk = DockerSdkClient(client=raw, docker_module=FakeDockerModule(raw))

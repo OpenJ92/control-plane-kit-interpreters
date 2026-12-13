@@ -52,7 +52,9 @@ class DockerCreationIdentityTests(unittest.TestCase):
 
                 def created(image, **kwargs):
                     resource = create(image, **kwargs)
-                    if value is not None:
+                    if value is None:
+                        resource.attrs.pop("Id", None)
+                    else:
                         resource.attrs["Id"] = value
                     resource.id = "f" * 64
                     return resource
@@ -67,6 +69,32 @@ class DockerCreationIdentityTests(unittest.TestCase):
                 self.assertEqual(len(raw.containers.created_containers), 1)
                 resource = raw.containers.created_containers[0]
                 self.assertFalse(resource.started or resource.removed)
+
+    def test_run_starts_only_the_id_returned_by_create(self):
+        raw, sdk = self.fixture()
+        with patch.object(raw.containers, "get", wraps=raw.containers.get) as lookup:
+            sdk.run_container(name="app", image="pin", environment={}, labels={}, volumes={},
+                              network="owned", aliases=("app",))
+        created, = raw.containers.created_containers
+        lookup.assert_called_once_with(created.attrs["Id"])
+        self.assertTrue(created.started)
+
+    def test_run_cannot_start_without_a_created_identity(self):
+        raw, sdk = self.fixture()
+        create = raw.containers.create
+
+        def missing_identity(image, **kwargs):
+            resource = create(image, **kwargs)
+            resource.attrs.pop("Id", None)
+            return resource
+
+        with patch.object(raw.containers, "create", side_effect=missing_identity) as creation:
+            with self.assertRaises(RuntimeError):
+                sdk.run_container(name="app", image="pin", environment={}, labels={}, volumes={},
+                                  network="owned", aliases=("app",))
+        creation.assert_called_once()
+        created, = raw.containers.created_containers
+        self.assertFalse(created.started or created.removed)
 
     def test_provider_create_exception_is_classified_and_never_retried(self):
         raw, sdk = self.fixture()
