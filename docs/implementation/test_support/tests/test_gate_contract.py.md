@@ -1,6 +1,6 @@
 Source: [test_support/tests/test_gate_contract.py](../../../../test_support/tests/test_gate_contract.py). Maintain this companion with the source.
 
-The workspace lease renewal package preflight requires the Core archive at `9e6a250649f0df1a00be0649e7384d7a69bbfaab` and the `control-plane-kit-core` subdirectory. The owning gate uses the pinned package by default.
+The standalone health observation package preflight requires the Core archive at `89d3f33bb83c5b0c91c53cfb2f92e1061757cb05` and the `control-plane-kit-core` subdirectory. The owning gate uses the pinned package by default.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge

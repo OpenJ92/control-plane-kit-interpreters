@@ -108,8 +108,8 @@ class HealthSigningPrerequisiteTests(unittest.TestCase):
     def test_actual_owner_provenance_and_candidate_origin(self):
         for package, coordinate in (
             ("control-plane-kit-servers", "9921911d3939855a4f7c1989acdf7683fc8961da"),
-            ("control-plane-kit-secrets", "66ae71ef953524eeb6865d1147b3fcb0934f95da"),
-            ("control-plane-kit-server-sdk", "e825ae127750ca569175cc10cea7595768decfae"),
+            ("control-plane-kit-secrets", "1ef39a97bf0a02f2fc77a5a15ac7caf75bd89156"),
+            ("control-plane-kit-server-sdk", "8c4b2e946b763812cf373a7e074174757429c69d"),
         ):
             metadata = json.loads(importlib.metadata.distribution(package).read_text("direct_url.json"))
             self.assertEqual(metadata["url"], f"https://github.com/OpenJ92/{package}/archive/{coordinate}.zip")
