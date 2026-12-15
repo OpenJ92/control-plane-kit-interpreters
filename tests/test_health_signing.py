@@ -268,6 +268,10 @@ class HealthCredentialPairTests(unittest.TestCase):
     def test_standalone_observation_refuses_role_scope_and_correlation_changes_before_secrets(self):
         signer, context, arguments = self.observation_inputs()
         port = Mock(control_error=PermissionError)
+        from control_plane_kit_interpreters.invocations import InvocationPortError
+        with self.assertRaises(InvocationPortError):
+            signer.sign_observation(context, observation_id=context.attempt_id,
+                actor_subject="actor-a", invocations=None, **arguments)
 
         def sign(selected=context, actor="actor-a", observation_id=context.attempt_id, **changed):
             return signer.sign_observation(selected, observation_id=observation_id,
@@ -276,6 +280,8 @@ class HealthCredentialPairTests(unittest.TestCase):
         self.refused(lambda: signer.sign(context, **arguments))
         self.refused(lambda: sign(actor="actor-b"))
         self.refused(lambda: sign(observation_id="observation-b"))
+        self.refused(lambda: sign(transit_grant=replace(arguments["transit_grant"],
+            gateway_target=replace(context.gateway_target, receiver_id="d" * 32))))
         for role in ("transit", "workload"):
             name = role + "_key"
             key = arguments[name]
