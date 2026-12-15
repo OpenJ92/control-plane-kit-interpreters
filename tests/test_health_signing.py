@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 import jwt
@@ -233,6 +233,70 @@ class HealthCredentialPairTests(unittest.TestCase):
         again = self.sign()
         self.assertEqual(again.request.canonical_digest(), pair.request.canonical_digest())
         self.assertEqual(again.request.request_id, pair.request.request_id)
+
+    def observation_inputs(self):
+        request = self.value.request
+        observation_id = request.request_id
+        context = replace(self.context, attempt_id=observation_id)
+        arguments = self.arguments()
+        arguments["transit_grant"] = replace(self.value.transit, attempt_id=observation_id)
+        for role in ("transit", "workload"):
+            key = arguments[role + "_key"]
+            resolution = replace(key.resolution_grant, operation_id=observation_id,
+                session_id=None, run_id=None, activity_id=None,
+                correlation_id=f"health-observation.{role}.{request.canonical_digest().value}")
+            arguments[role + "_key"] = replace(key, resolution_grant=resolution)
+        signer = self.api.Ed25519HealthCredentialPairSigner(self.resolver, lambda: 150)
+        self.assertTrue(callable(getattr(signer, "sign_observation", None)),
+            "the independent Current observation signer is missing")
+        return signer, context, arguments
+
+    def test_standalone_observation_signs_one_exact_pair_through_admitted_uses(self):
+        signer, context, arguments = self.observation_inputs()
+        port = Mock(control_error=PermissionError)
+        pair = signer.sign_observation(context, observation_id=context.attempt_id,
+            actor_subject="actor-a", invocations=port, **arguments)
+        self.assertEqual(admit_transit(self.value, pair.transit_credential,
+            expected_attempt_id=context.attempt_id), self.value.request)
+        self.assertEqual(admit_workload(self.value, pair.workload_credential), self.value.request)
+        grants = [arguments[role + "_key"].resolution_grant for role in ("transit", "workload")]
+        self.assertEqual(self.resolver.calls, grants)
+        self.assertEqual([call.kwargs["authorization_id"] for call in port.admit.call_args_list],
+            [grant.authorization_id for grant in grants])
+        self.assertEqual(port.record_outcome.call_count, 2)
+
+    def test_standalone_observation_refuses_role_scope_and_correlation_changes_before_secrets(self):
+        signer, context, arguments = self.observation_inputs()
+        port = Mock(control_error=PermissionError)
+
+        def sign(selected=context, actor="actor-a", observation_id=context.attempt_id, **changed):
+            return signer.sign_observation(selected, observation_id=observation_id,
+                actor_subject=actor, invocations=port, **{**arguments, **changed})
+
+        self.refused(lambda: signer.sign(context, **arguments))
+        self.refused(lambda: sign(actor="actor-b"))
+        self.refused(lambda: sign(observation_id="observation-b"))
+        for role in ("transit", "workload"):
+            name = role + "_key"
+            key = arguments[name]
+            self.refused(lambda: sign(**{name: self.arguments()[name]}))
+            for field, value in (("workspace_id", "other"), ("actor_subject", "other"),
+                    ("operation_id", "other"), ("run_id", "run"), ("activity_id", "activity"),
+                    ("session_id", "session"), ("effect_id", "effect"), ("probe_id", "probe"),
+                    ("correlation_id", "other")):
+                with self.subTest(role=role, field=field):
+                    changed = replace(key.resolution_grant, **{field: value})
+                    self.refused(lambda: sign(**{name: replace(key, resolution_grant=changed)}))
+        # Both wire grants still fit the redirected request. Retained key uses do not.
+        other_target = replace(context.request.target, receiver_id="d" * 32)
+        other = replace(context.request, target=other_target)
+        changes = dict(target=other_target, request_digest=other.canonical_digest())
+        self.refused(lambda: sign(replace(context, request=other),
+            transit_grant=replace(arguments["transit_grant"], **changes),
+            workload_grant=replace(arguments["workload_grant"],
+                audience=core.receiver_node_control_audience(other_target), **changes)))
+        self.assertEqual(self.resolver.calls, [])
+        port.admit.assert_not_called()
 
     def test_actual_receivers_refuse_wrong_local_context_expiry_and_other_family(self):
         pair = self.sign()
