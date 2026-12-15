@@ -1,5 +1,11 @@
 Source: [tests/test_health_signing.py](../../../tests/test_health_signing.py). Maintain this companion with the source.
 
+The Current observation cases exercise the separate signer with the gateway and SDK
+verifiers. They assert admission for each key use and zero resolver calls on
+redirection, mismatched authority or incomplete observation bindings. The tests
+use an in-memory resolver and invocation port. Operations owns persistence and
+one-use enforcement.
+
 The installed-distribution test for #2158 checks the archive origins of Secrets `b1634294` and its SDK `11565825`. The signing cases still exercise the installed Secrets implementation.
 
 Historical dependency selection (#244): accepted Core

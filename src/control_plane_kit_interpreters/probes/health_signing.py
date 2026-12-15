@@ -89,7 +89,25 @@ class Ed25519HealthCredentialPairSigner:
         Provider/crypto failures can follow a successful first read. Nothing is
         retried or returned partially. Python memory erasure is not guaranteed.
         """
-        controls = control_errors(invocations)
+        return self._sign(context, transit_grant, workload_grant, transit_key,
+            workload_key, invocations, observation=None)
+
+    def sign_observation(self, context: HealthSigningContext, *, observation_id: str,
+             actor_subject: str, transit_grant: DelegatedGatewayReceiverHealthReadTransitGrant,
+             workload_grant: DelegatedWorkloadReceiverHealthReadGrant,
+             transit_key: HealthSigningKey, workload_key: HealthSigningKey,
+             invocations) -> SignedHealthCredentialPair:
+        """Sign one admitted Current observation using its actor and immutable ID.
+
+        Operations supplies the trusted context and owns one-use admission of
+        each secret read and the later transport call. This signer sends no request.
+        """
+        return self._sign(context, transit_grant, workload_grant, transit_key,
+            workload_key, invocations, observation=(observation_id, actor_subject))
+
+    def _sign(self, context, transit_grant, workload_grant, transit_key, workload_key,
+              invocations, *, observation):
+        controls = control_errors(invocations, required=observation is not None)
         try:
             context = _context(context)
             transit_grant = _canonical(transit_grant, DelegatedGatewayReceiverHealthReadTransitGrant,
@@ -97,7 +115,7 @@ class Ed25519HealthCredentialPairSigner:
             workload_grant = _canonical(workload_grant, DelegatedWorkloadReceiverHealthReadGrant,
                 DelegatedWorkloadReceiverHealthReadGrantCodec())
             transit_key, workload_key = _key(transit_key), _key(workload_key)
-            _pair(context, transit_grant, workload_grant, transit_key, workload_key)
+            _pair(context, transit_grant, workload_grant, transit_key, workload_key, observation)
             now = _now(self.clock)
             expected = dict(expected_target=context.request.target,
                 expected_declaration=context.declaration, expected_kind=context.request.kind, now=now)
@@ -191,7 +209,7 @@ def _key(value: HealthSigningKey) -> HealthSigningKey:
     return HealthSigningKey(replace(public), copied)
 
 
-def _pair(context, transit, workload, transit_key, workload_key):
+def _pair(context, transit, workload, transit_key, workload_key, observation):
     left, right = transit_key.resolution_grant, workload_key.resolution_grant
     if (left.intent is not SecretUseIntent.GATEWAY_NODE_HEALTH_READ_TRANSIT_SIGNING_KEY
             or right.intent is not SecretUseIntent.WORKLOAD_NODE_HEALTH_READ_SIGNING_KEY
@@ -201,13 +219,27 @@ def _pair(context, transit, workload, transit_key, workload_key):
             or (transit.issued_at, transit.not_before, transit.expires_at)
                 != (workload.issued_at, workload.not_before, workload.expires_at)):
         raise ValueError
-    for name in ("actor_subject", "session_id", "run_id", "activity_id"):
-        if getattr(left, name) is None or getattr(left, name) != getattr(right, name):
-            raise ValueError
     for resolution in (left, right):
         if (resolution.workspace_id != context.request.target.workspace_id.value
                 or resolution.operation_id != context.attempt_id
                 or resolution.effect_id is not None or resolution.probe_id is not None):
+            raise ValueError
+    if observation is None:
+        for name in ("actor_subject", "session_id", "run_id", "activity_id"):
+            if getattr(left, name) is None or getattr(left, name) != getattr(right, name):
+                raise ValueError
+        return
+
+    observation_id, actor_subject = observation
+    if (type(observation_id) is not str or type(actor_subject) is not str
+            or observation_id != context.attempt_id or observation_id != context.request.request_id):
+        raise ValueError
+    digest = context.request.canonical_digest().value
+    for role, resolution in (("transit", left), ("workload", right)):
+        if (resolution.actor_subject != actor_subject
+                or resolution.correlation_id != f"health-observation.{role}.{digest}"
+                or any(value is not None for value in
+                    (resolution.session_id, resolution.run_id, resolution.activity_id))):
             raise ValueError
 
 
