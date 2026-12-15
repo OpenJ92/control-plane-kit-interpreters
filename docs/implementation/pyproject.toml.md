@@ -1,6 +1,6 @@
 Source: [pyproject.toml](../../pyproject.toml). Maintain this companion with the source.
 
-The lease renewal release selects Core `9e6a250649f0df1a00be0649e7384d7a69bbfaab`. Its test extra installs Secrets `66ae71ef953524eeb6865d1147b3fcb0934f95da`, which selects that Core and SDK `e825ae127750ca569175cc10cea7595768decfae`. The runtime package requires only Core before extras are selected.
+The standalone health observation release selects Core `89d3f33bb83c5b0c91c53cfb2f92e1061757cb05`. Its test extra installs Secrets `1ef39a97bf0a02f2fc77a5a15ac7caf75bd89156`, which selects that Core and SDK `8c4b2e946b763812cf373a7e074174757429c69d`. The runtime package requires only Core before extras are selected.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge
