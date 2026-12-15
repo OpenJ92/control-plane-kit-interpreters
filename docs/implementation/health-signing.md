@@ -1,5 +1,20 @@
 # Immediate-use paired health signing (#155)
 
+## Standalone Current observation
+
+Operations supplies the Current receiver, immutable observation ID and authenticated
+actor to `Ed25519HealthCredentialPairSigner.sign_observation`. The request ID,
+attempt ID and both key grants' operation IDs all identify that observation.
+Each key grant matches the request workspace and actor. Its correlation is
+`health-observation.transit.<digest>` or `health-observation.workload.<digest>`,
+where `digest` is `context.request.canonical_digest().value`. Session, run,
+activity, effect and probe coordinates are absent.
+
+Both grants must pass validation before the signer calls the required invocation
+port for either key use. Operations owns the one-use admission, the subsequent
+transport permit and the receipt. The signer returns credentials in the same
+receiver V2 wire format accepted by the gateway and workload.
+
 The #226 invocation-aware call adds optional keyword-only `invocations` to
 `sign`. It consumes the caller's trusted port immediately around each exact
 signing-key resolution, with the grant's authorization ID. Each successful
