@@ -10,6 +10,10 @@ from control_plane_kit_core.configuration import (
 )
 from control_plane_kit_core.operations.execution import EffectResultKind
 from control_plane_kit_core.operations.run_identity import RunId
+from control_plane_kit_core.runtime_authority import RuntimeAuthorityReference
+from control_plane_kit_core.runtime_effect_observation import (
+    runtime_effect_intent_fingerprint, runtime_effect_intent_for_request,
+)
 from control_plane_kit_core.planning import ActivityId, NodeTarget, ReconcileNode, StartNode
 from control_plane_kit_core.products import (
     ProductDescriptorCodec,
@@ -27,6 +31,7 @@ from control_plane_kit_core.secrets import SecretReference, SecretValue
 from control_plane_kit_core.types import RuntimeKind
 
 from control_plane_kit_interpreters.docker import DockerRuntimeInterpreter
+from control_plane_kit_interpreters.docker.configuration import _container_incarnation_fingerprint
 from control_plane_kit_interpreters.docker.runtime import _network_name, _node_labels
 from control_plane_kit_interpreters.docker.sdk import DockerSdkImageInspection
 from control_plane_kit_interpreters.secrets import (
@@ -84,6 +89,8 @@ class _ResourceInspection:
     private_addresses: dict[str, str] | None = None
     bind_mounts: tuple[object, ...] | None = ()
     supplementary_groups: tuple[str, ...] | None = ()
+    container_id: str | None = None
+    volume_mounts: tuple[object, ...] | None = ()
 
 
 class _PhaseClient:
@@ -121,6 +128,10 @@ class _PhaseClient:
         self.container_labels: dict[str, str] | None = None
         self.container_create_kwargs: dict[str, object] = {}
         self.container_created = False
+        self.created_id = "a" * 64
+        self.observed_id = self.created_id
+        self.started_by = None
+        self.volumes = ()
         self.container_network_name: str | None = None
         self.container_started = False
         self.container_inspections = 0
@@ -159,11 +170,13 @@ class _PhaseClient:
         if self.extra_network:
             network_names += ("foreign-network",)
         return _ResourceInspection(
-            name,
+            self.container_name or name,
             self.final_running and self.container_started,
             HELLO_REFERENCE,
             dict(self.container_labels or {}) if self.final_labels is None else self.final_labels,
             image_id=self.final_image_id,
+            container_id=self.observed_id,
+            volume_mounts=self.volumes,
             network_names=network_names,
             private_addresses={self.container_network_name: "172.18.0.2"} if network_names else {},
         )
@@ -212,7 +225,7 @@ class _PhaseClient:
         self._fail("configuration-digest")
         return _configuration_artifact().content_digest
 
-    def create_container(self, **kwargs: object) -> None:
+    def create_container(self, **kwargs: object) -> str | None:
         self.calls.append("container-create")
         self._fail("container-create")
         self.container_name = str(kwargs["name"])
@@ -221,9 +234,11 @@ class _PhaseClient:
         network = kwargs.get("network")
         self.container_network_name = None if network is None else str(network)
         self.container_created = True
+        return self.created_id
 
     def start_container(self, name: str) -> None:
         self.calls.append("container-start")
+        self.started_by = name
         self._fail("container-start")
         self.container_started = True
 
@@ -243,6 +258,56 @@ class _PhaseClient:
 
 
 class DockerStartNodePhaseTotalTests(unittest.TestCase):
+    def test_only_confirmed_ordinary_creation_supplies_installation_identity(self):
+        authority = RuntimeAuthorityReference("hello-docker")
+        request = replace(_hello_request(), authority_ref=authority)
+        client = _PhaseClient()
+        interpreter = DockerRuntimeInterpreter(client)
+        result = interpreter.execute(request)
+        self.assertIs(result.kind, EffectResultKind.SUCCEEDED)
+        self.assertEqual(result.evidence.get("node_installation_receipt"), {
+            "profile": "node-installation-receipt.v1",
+            "request_fingerprint": runtime_effect_intent_fingerprint(runtime_effect_intent_for_request(request)),
+            "current_realization_fingerprint": _container_incarnation_fingerprint(client.created_id),
+        })
+        self.assertEqual(client.started_by, client.created_id)
+        self.assertNotIn(client.created_id, repr(result.descriptor()))
+        for running in (True, False):
+            client.container_started = running
+            existing = interpreter.execute(request)
+            self.assertIs(existing.kind, EffectResultKind.SUCCEEDED)
+            self.assertNotIn("node_installation_receipt", existing.evidence)
+        unregistered = DockerRuntimeInterpreter(_PhaseClient()).execute(_hello_request())
+        self.assertIs(unregistered.kind, EffectResultKind.SUCCEEDED)
+        self.assertNotIn("node_installation_receipt", unregistered.evidence)
+        configured = DockerRuntimeInterpreter(_PhaseClient()).execute(
+            replace(_hello_request(with_configuration=True), authority_ref=authority))
+        self.assertIs(configured.kind, EffectResultKind.SUCCEEDED)
+        self.assertNotIn("node_installation_receipt", configured.evidence)
+
+    def test_image_volumes_or_missing_mount_evidence_withhold_only_the_optional_receipt(self):
+        for authority in (None, RuntimeAuthorityReference("hello-docker")):
+            for volumes in (None, (object(),)):
+                with self.subTest(authority=authority, volumes=volumes):
+                    client = _PhaseClient()
+                    client.volumes = volumes
+                    result = DockerRuntimeInterpreter(client).execute(replace(_hello_request(), authority_ref=authority))
+                    self.assertIs(result.kind, EffectResultKind.SUCCEEDED)
+                    self.assertNotIn("node_installation_receipt", result.evidence)
+
+    def test_uncertain_creation_never_certifies_an_installation(self):
+        for field, value in (("created_id", None), ("observed_id", "b" * 64), ("observed_id", None)):
+            with self.subTest(field=field, value=value):
+                client = _PhaseClient()
+                setattr(client, field, value)
+                request = replace(_hello_request(), authority_ref=RuntimeAuthorityReference("hello-docker"))
+                result = DockerRuntimeInterpreter(client).execute(request)
+                self.assertIs(result.kind, EffectResultKind.UNCERTAIN)
+                self.assertNotIn("node_installation_receipt", result.evidence)
+                if field == "created_id":
+                    self.assertNotIn("container-start", client.calls)
+                self.assertEqual(client.calls.count("container-create"), 1)
+
     def test_exact_cached_published_hello_succeeds_without_remote_pull(self) -> None:
         request = _hello_request()
         client = _PhaseClient()

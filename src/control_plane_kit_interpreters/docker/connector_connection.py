@@ -248,10 +248,31 @@ class DockerConnectorConnectionQualifier:
             mode = ConnectorConnectionQualification.NEW_CONNECTOR_ON_RETAINED_RUNTIME
         else:
             if (current.graph.runtimes[runtime_id] != runtime
-                    or current.graph.nodes.get(gateway_id) != resolved.gateway_node
                     or current.graph.nodes.get(node.node_id) != node
                     or resolved.ingress not in current.graph.public_ingresses):
                 raise ValueError
+            if current.graph.nodes.get(gateway_id) != resolved.gateway_node:
+                # Only the first signed receiver changes both the gateway and
+                # member under this retained reader. Core owns the full diff
+                # and dependencies, including legacy route preservation.
+                if (self.profile is not ConnectorConnectionProfile.MANAGED_WRAPPER_V1
+                        or not getattr(desired.graph, "management_edges", ())
+                        or not set(current.graph.management_edges) < set(desired.graph.management_edges)):
+                    raise ValueError
+                compiled = compile_managed_update_activity_plan(current, desired)
+                if not compiled.ready_for_execution or plan != compiled:
+                    raise ValueError
+                targets = [a.operation.target.node_id for a in compiled.activities
+                           if type(a.operation) is ReconcileNode]
+                if len(targets) != 2 or targets.count(gateway_id) != 1 or node.node_id in targets:
+                    raise ValueError
+                member, = (target for target in targets if target != gateway_id)
+                if (desired.graph.node(member).runtime_id != runtime_id
+                        or not any(edge.gateway == gateway_id and edge.member == member
+                                   for edge in desired.graph.management_edges
+                                   if edge not in current.graph.management_edges)):
+                    raise ValueError
+                return ConnectorConnectionQualification.RETAINED_CONTENT_UPDATE, resolved
             mode = self._retained_replacement_mode(plan, current, desired)
             if mode is not None:
                 # The same original connector must still serve the affected runtime.

@@ -1,6 +1,6 @@
 Source: [pyproject.toml](../../pyproject.toml). Maintain this companion with the source.
 
-The standalone health observation release selects Core `89d3f33bb83c5b0c91c53cfb2f92e1061757cb05`. Its test extra installs Secrets `1ef39a97bf0a02f2fc77a5a15ac7caf75bd89156`, which selects that Core and SDK `8c4b2e946b763812cf373a7e074174757429c69d`. The runtime package requires only Core before extras are selected.
+The first management binding release selects Core `f06ac39fad30339f493949c9fbc19562e7f5a9c0`. Its test extra installs Secrets `acb279eb83232e4fae07ad6d6ce3da37f5e1c170`, which selects that Core and SDK `6bb3980e92edbf8854a01907b33e2cb5dff0842f`. The runtime package requires only Core before extras are selected.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge

@@ -9,6 +9,7 @@ import os
 import re
 from typing import Callable, Mapping, TypeVar, TYPE_CHECKING
 
+from control_plane_kit_core import runtime_effects
 from control_plane_kit_core.planning import (
     ActivityOperation,
     CleanupConfigurationInstances,
@@ -28,7 +29,9 @@ from control_plane_kit_core.runtime_authority import (
     RuntimeEffectContractError,
 )
 from control_plane_kit_core.configuration_invocation import configuration_invocation_selection_fingerprint
-from control_plane_kit_core.runtime_effect_observation import runtime_effect_intent_for_request
+from control_plane_kit_core.runtime_effect_observation import (
+    runtime_effect_intent_fingerprint, runtime_effect_intent_for_request,
+)
 from control_plane_kit_core.secret_selections import SecretVersionSelection
 from control_plane_kit_core.runtime_effects import (
     EffectResultKind,
@@ -78,6 +81,7 @@ from control_plane_kit_interpreters.docker.sdk import (
     _DockerContainerCreateError,
     _DockerFailureCategory,
     _docker_failure_category,
+    _is_docker_identity,
     DockerRegistryAuthConfig,
     DockerSdkBindMount,
     DockerSdkClient,
@@ -665,6 +669,9 @@ class DockerRuntimeInterpreter:
         reconcile = type(request.operation) is ReconcileNode
         same_installation = False
         configuration_predecessor = request.configuration_predecessor
+        # The pinned Core has no first-binding variant. Only the selected
+        # owner's validated type may assert a predecessor with no files.
+        first_binding = type(configuration_predecessor) is getattr(runtime_effects, "FirstBindingPredecessor", None)
         predecessor = configuration_predecessor or request.retained_image_predecessor
         retained_mounts = None
         retained_data = None
@@ -691,8 +698,16 @@ class DockerRuntimeInterpreter:
                         product=replace(material.product, identity=predecessor.prior_reference.identity,
                             image=replace(material.product.image, digest=predecessor.prior_image_digest)))
                     prior_instances = request.configuration_instances
-                prior_selection = configuration_invocation_selection_fingerprint(prior_instances)
+                fileless = first_binding and prior_instances is None
+                prior_selection = None if fileless else configuration_invocation_selection_fingerprint(prior_instances)
                 prior_labels = _node_labels(request, prior)
+                if first_binding:
+                    if not fileless:
+                        prior_labels[f"{_LABEL_PREFIX}.configuration.selection"] = prior_selection
+                    _require_node_container_correlation(inspection, prior_labels, network_name,
+                        allow_prior_plan=True, allow_prior_graph=True)
+                    if inspection.name != container_name or same_installation:
+                        raise ConfigurationMaterialConflict()
                 stable_labels = ("product", "descriptor", "image", "fingerprint", "material-profile")
                 if (not inspection.running
                         or inspection.labels.get(f"{_LABEL_PREFIX}.configuration.selection") != prior_selection
@@ -708,7 +723,10 @@ class DockerRuntimeInterpreter:
                         or not matches_image_reference(prior_reference, prior_image.repo_digests)):
                     raise _DockerInterpreterPreconditionError("docker.container-image-conflict",
                         "The installed image does not match the approved predecessor")
-                retained_mounts = retained_configuration_mounts(self.client, prior, prior_instances, inspection.container_id)
+                retained_mounts = () if fileless else retained_configuration_mounts(
+                    self.client, prior, prior_instances, inspection.container_id)
+                if first_binding:
+                    _require_first_binding_mounts(inspection, retained_mounts)
             elif not reconcile:
                 _require_node_container_correlation(inspection, labels, network_name)
             elif request.authority_deliveries and not same_installation:
@@ -739,6 +757,9 @@ class DockerRuntimeInterpreter:
         runtime_labels = _runtime_labels(request, material.runtime_id)
         network = self.client.inspect_network(network_name)
         if network is None:
+            if first_binding:
+                raise _DockerInterpreterPreconditionError(
+                    "docker.replacement-predecessor-conflict", "The approved runtime network is absent")
             self.client.create_network(name=network_name, labels=runtime_labels)
         else:
             _require_runtime_owner(network.labels, runtime_labels, "network")
@@ -777,7 +798,8 @@ class DockerRuntimeInterpreter:
                 # Fresh exact-ID evidence must still equal the admitted old
                 # container before its destructive call; never remove by name.
                 if predecessor is not None:
-                    retained_configuration_mounts(self.client, prior, prior_instances, inspection.container_id)
+                    if not fileless:
+                        retained_configuration_mounts(self.client, prior, prior_instances, inspection.container_id)
                     if verify_prior_recipient:
                         self._verify_secret_recipient(request, prior, prior_secrets, prior_uid, prior_image, inspection.container_id)
                 if retained_data is not None and self._retained_data_witness(
@@ -820,6 +842,10 @@ class DockerRuntimeInterpreter:
             network_name=network_name, require_running=True,
             allow_prior_plan=reconcile, allow_prior_graph=reconcile)
         _require_node_container_authority(observed, authority_delivery, self.client, final=True)
+        if first_binding:
+            if observed.name != container_name or not attempt.old_removed:
+                raise ConfigurationObservationUnknown()
+            _require_first_binding_mounts(observed, mounts)
         if retained_data is not None and self._retained_data_witness(
                 request, material, attempt.container_id, mounts, secrets, owner_uid) != retained_data:
             raise ConfigurationObservationUnknown()
@@ -959,6 +985,12 @@ class DockerRuntimeInterpreter:
         else:
             _require_runtime_owner(network.labels, runtime_labels, "network")
 
+        # Only a new, ordinary mount-free installation can establish the
+        # zero-file predecessor. Never infer a creation from a later lookup.
+        contract = material.product.runtime_contract
+        ordinary = not (contract.configuration_artifacts or contract.secret_deliveries
+                        or contract.retained_data_mounts or request.authority_deliveries)
+        created_id = None
         if inspection is None:
             create_material = _start_node_provider_call(
                 _StartNodePhase.CONFIGURATION,
@@ -970,7 +1002,7 @@ class DockerRuntimeInterpreter:
                     owner_uid=owner_uid,
                 ),
             )
-            _start_node_provider_call(
+            identity = _start_node_provider_call(
                 _StartNodePhase.CONTAINER_CREATE,
                 lambda: self.client.create_container(
                     name=container_name,
@@ -987,9 +1019,13 @@ class DockerRuntimeInterpreter:
                     aliases=(material.node_id,),
                 ),
             )
+            if ordinary:
+                if not _is_docker_identity(identity):
+                    raise _DockerStartNodeUncertainError(_StartNodePhase.CONTAINER_CREATE)
+                created_id = identity
             _start_node_provider_call(
                 _StartNodePhase.CONTAINER_START,
-                lambda: self.client.start_container(container_name),
+                lambda: self.client.start_container(created_id or container_name),
             )
             action = "created"
         else:
@@ -1013,7 +1049,10 @@ class DockerRuntimeInterpreter:
             _StartNodePhase.FINAL_INSPECT,
             lambda: self.client.inspect_container(container_name),
         )
-        if observed is None:
+        # The logical name must still resolve to the exact object returned by
+        # create. A matching image and labels alone cannot establish this.
+        if observed is None or (created_id is not None and (
+                observed.container_id != created_id or observed.name != container_name)):
             raise _DockerStartNodeUncertainError(_StartNodePhase.FINAL_INSPECT)
         _require_start_node_container(
             observed,
@@ -1033,18 +1072,23 @@ class DockerRuntimeInterpreter:
             provider_ports=port_bindings,
             published_ports=verify_published_ports((), published),
         )
-        return RuntimeEffectResult.succeeded(
-            request.effect_id,
-            evidence={
-                "action": action,
-                "node_id": material.node_id,
-                "runtime_id": runtime_id,
-                "container": container_name,
-                "network": network_name,
-                "image": material.product.image.execution_reference,
-            },
-            observations=observations,
-        )
+        evidence: dict[str, object] = {
+            "action": action,
+            "node_id": material.node_id,
+            "runtime_id": runtime_id,
+            "container": container_name,
+            "network": network_name,
+            "image": material.product.image.execution_reference,
+        }
+        # Image-declared volumes may exist on a valid ordinary start. Only
+        # positive absence can qualify this installation for the fileless path.
+        if created_id is not None and request.authority_ref is not None and observed.volume_mounts == ():
+            evidence["node_installation_receipt"] = {
+                "profile": "node-installation-receipt.v1",
+                "request_fingerprint": runtime_effect_intent_fingerprint(runtime_effect_intent_for_request(request)),
+                "current_realization_fingerprint": _container_incarnation_fingerprint(created_id),
+            }
+        return RuntimeEffectResult.succeeded(request.effect_id, evidence=evidence, observations=observations)
 
     def _admit_start_node_image(
         self,
@@ -2399,6 +2443,16 @@ def _require_node_container_correlation(
             "Docker container is not owned by this runtime effect",
         )
     _require_node_network(inspection, network_name)
+
+
+def _require_first_binding_mounts(inspection, mounts):
+    """Per-file checks prove the contents. Also rule out unaccounted mounts."""
+    if inspection.volume_mounts is None:
+        raise ConfigurationObservationUnknown()
+    actual = sorted((item.volume_name, item.target_path, item.read_only) for item in inspection.volume_mounts)
+    expected = sorted((mount.volume_name, mount.artifact.target_path, True) for mount in mounts)
+    if actual != expected:
+        raise ConfigurationMaterialConflict()
 
 
 def _require_node_network(inspection: DockerSdkResourceInspection, network_name: str) -> None:
