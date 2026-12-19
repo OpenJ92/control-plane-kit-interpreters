@@ -19,10 +19,14 @@ from test_docker_configuration_readback import archive_bytes
 from tests import test_first_management_binding as owner
 
 
-def binding_world():
+def binding_world(*, ingress=False, explicit=False):
     fixture = owner.FirstManagementBindingTests()
     fixture.setUp()
     old, new = fixture.pair()
+    if explicit:
+        predecessor = fixture.authored_wire(old)
+        del predecessor["management_edges"]["retained-alias"]
+        old = fixture.codec.decode(predecessor)
     new = fixture.codec.decode(fixture.authored_wire(new))
     world = managed_world(retained=True, lazy=True)
     # Use the production managed reader, bound to the Core fixture's runtime.
@@ -48,7 +52,9 @@ def binding_world():
         return result
 
     world.current, world.desired = selected(old), selected(new)
-    world.plan = core.compile_managed_update_activity_plan(world.current, world.desired)
+    compiler = (core.compile_retained_management_ingress_activity_plan if ingress
+                else core.compile_managed_update_activity_plan)
+    world.plan = compiler(world.current, world.desired)
     if not world.plan.ready_for_execution:
         raise AssertionError("Core must recognize the selected first binding")
     connected, = (item for item in world.plan.activities if type(item.operation) is ObserveManagementBootstrap
@@ -73,7 +79,12 @@ def binding_world():
 
 class FirstBindingConnectorTests(unittest.TestCase):
     def test_retained_reader_requires_both_ordered_reconciliations_and_original_installation(self):
-        world = binding_world()
+        for ingress in (False, True):
+            for explicit in (False, True):
+                with self.subTest(ingress=ingress, explicit=explicit):
+                    self.check_reader(binding_world(ingress=ingress, explicit=explicit))
+
+    def check_reader(self, world):
         reader = observer(world)
         selection = dict(activity_id=world.request.activity_id, plan=world.plan, current=world.current,
                          desired=world.desired, authority_ref=world.request.authority_ref)
@@ -97,8 +108,43 @@ class FirstBindingConnectorTests(unittest.TestCase):
         self.assertEqual(reader.observe(**read, installation_receipt=world.installation_receipt).outcome.value,
                          "connected")
 
+    def test_retained_ingress_rejects_changed_checks_and_material_before_docker_access(self):
+        world = binding_world(ingress=True, explicit=True)
+        reader = observer(world)
+        activities = world.plan.activities
+        check, = (a for a in activities if type(a.operation) is core.ObserveNodeHealth)
+        ready, = (a for a in activities if type(a.operation) is ObserveManagementBootstrap
+                  and a.operation.stage is ManagementBootstrapStage.GATEWAY_INGRESS_READY)
+        altered_image = replace(world.material.product.image, digest="sha256:" + "f" * 64)
+        cases = {
+            "missing member": (ActivityPlan(tuple(a for a in activities if a != check)), world.request),
+            "other receiver": (ActivityPlan(tuple(
+                replace(a, operation=replace(a.operation, node_id="peer")) if a == check else a
+                for a in activities)), world.request),
+            "without gateway proof": (ActivityPlan(tuple(
+                replace(a, dependencies=tuple(d for d in a.dependencies if d.predecessor != ready.activity_id))
+                if a == check else a for a in activities)), world.request),
+            "other authority": (world.plan, replace(world.request,
+                authority_ref=replace(world.request.authority_ref, reference_id="foreign"))),
+            "other image": (world.plan, replace(world.request, products=(
+                replace(world.material, product=replace(world.material.product, image=altered_image)),))),
+        }
+        for reason, (plan, request) in cases.items():
+            with self.subTest(reason=reason):
+                self.assertIsNone(reader.qualify(activity_id=request.activity_id, plan=plan,
+                    current=world.current, desired=world.desired, authority_ref=request.authority_ref,
+                    material=request.products[0]))
+                result = reader.observe(request=request, plan=plan, current=world.current, desired=world.desired,
+                    installation_request=world.installation_request, installation_receipt=world.installation_receipt)
+                self.assertEqual(result.outcome.value, "refused")
+                self.assertEqual(world.initializations + world.api.calls, [])
+
     def test_another_incarnation_cannot_supply_connection_evidence(self):
-        world = binding_world()
+        for ingress in (False, True):
+            with self.subTest(ingress=ingress):
+                self.check_incarnation(binding_world(ingress=ingress))
+
+    def check_incarnation(self, world):
         world.install_receipt(container_id="f" * 64)
         result = observer(world).observe(request=world.request, plan=world.plan,
             current=world.current, desired=world.desired, installation_request=world.installation_request,
