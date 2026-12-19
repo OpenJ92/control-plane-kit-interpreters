@@ -1,6 +1,6 @@
 Source: [test_support/tests/test_gate_contract.py](../../../../test_support/tests/test_gate_contract.py). Maintain this companion with the source.
 
-The explicit management edge package preflight requires the Core archive at `c29ae0eb5fd49a3236c76bdd3d7bb4503ec402b4` and the `control-plane-kit-core` subdirectory. The owning gate uses the pinned package by default.
+The retained management ingress package preflight requires the Core archive at `d77bb45cd9800d9b98b33e0de353ebc8733a3a9f` and the `control-plane-kit-core` subdirectory. The owning gate uses the pinned package by default.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge

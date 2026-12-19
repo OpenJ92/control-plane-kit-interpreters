@@ -259,7 +259,20 @@ class DockerConnectorConnectionQualifier:
                         or not getattr(desired.graph, "management_edges", ())
                         or not set(current.graph.management_edges) < set(desired.graph.management_edges)):
                     raise ValueError
-                compiled = compile_managed_update_activity_plan(current, desired)
+                # The connector operation is shared by both transports. Select
+                # exactly one derivation for its pinned gateway and compare the
+                # complete plan, including the ordering of the signed checks.
+                readiness, = (
+                    a.operation.stage for a in plan.activities
+                    if type(a.operation) is ObserveManagementBootstrap
+                    and a.operation.target == operation.target
+                    and a.operation.stage in (ManagementBootstrapStage.GATEWAY_LOCAL_READY,
+                                              ManagementBootstrapStage.GATEWAY_INGRESS_READY)
+                )
+                compiler = (core.compile_retained_management_ingress_activity_plan
+                            if readiness is ManagementBootstrapStage.GATEWAY_INGRESS_READY
+                            else compile_managed_update_activity_plan)
+                compiled = compiler(current, desired)
                 if not compiled.ready_for_execution or plan != compiled:
                     raise ValueError
                 targets = [a.operation.target.node_id for a in compiled.activities

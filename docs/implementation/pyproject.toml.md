@@ -1,6 +1,6 @@
 Source: [pyproject.toml](../../pyproject.toml). Maintain this companion with the source.
 
-The explicit management edge release selects Core `c29ae0eb5fd49a3236c76bdd3d7bb4503ec402b4`. Its test extra installs Secrets `8da2ee16b75172d14fb4b0b8e0b31590e7bc7dff`, which selects that Core and SDK `0f353a2b346251d618e3226aa849a7bdd712e14d`. The runtime package requires only Core before extras are selected.
+The retained management ingress release selects Core `d77bb45cd9800d9b98b33e0de353ebc8733a3a9f`. Its test extra installs Secrets `d58874f5423e3fbfc61fc5122c305cae7ba26dc5`, which selects that Core and SDK `1f941924b787ef6783f76b4ed6639717bd3b8097`. The runtime package requires only Core before extras are selected.
 
 Historical dependency selection (#244): accepted Core
 `976901c609d950a557ec1e9966f018e8ff6e16aa`, accepted Secrets #87 / PR #88 merge
