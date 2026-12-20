@@ -9,15 +9,18 @@ from uuid import uuid4
 
 from control_plane_kit_core.algebra import BlockSockets, ProviderSocket
 from control_plane_kit_core.environment import PublicStaticEnvironmentBinding
+from control_plane_kit_core.lifecycle import ResourceLifecycle
 from control_plane_kit_core.operations.run_identity import RunId
 from control_plane_kit_core.operations.execution import EffectResultKind
 from control_plane_kit_core.planning import (
     ActivityId,
     NodeTarget,
     ReconcileNode,
+    RemoveNodeResource,
     RuntimeTarget,
     StartNode,
     StartRuntime,
+    StopNode,
     WaitForHealthy,
 )
 from control_plane_kit_core.products import (
@@ -29,6 +32,7 @@ from control_plane_kit_core.products import (
     ProductReference,
     ProductRuntimeContract,
     ProviderRuntimePort,
+    RetainedDataMount,
 )
 from control_plane_kit_core.runtime_effects import (
     RuntimeEffectKind,
@@ -188,6 +192,108 @@ def run_environment_replacement(client, sdk, canonical):
         resources.cleanup()
     print(json.dumps({"environment_replacement": "passed", "greeting_via_alias": True,
         "declared_http_check": "passed", "single_runtime_network": True, "residue": "absent"}))
+
+
+def run_retained_teardown(client, sdk, canonical):
+    """Exercise the interpreter through removal, then inspect the detached data."""
+    from live_docker_configuration import ConfigurationFixtureResources
+    from control_plane_kit_interpreters.docker.runtime import (
+        _container_name, _network_name, _runtime_labels, _volume_name,
+    )
+
+    workspace = "cpk2201-" + uuid4().hex
+    owner = "org.openj92.cpk.workspace"
+    mounts = (RetainedDataMount("primary", "/var/lib/primary"),
+              RetainedDataMount("secondary", "/var/lib/secondary"))
+    base = _material()
+    product = replace(base.product,
+        image=OciImageReference("docker.io", "library/python", canonical.split("@", 1)[1]),
+        runtime_contract=replace(base.product.runtime_contract, retained_data_mounts=mounts,
+            lifecycle=ResourceLifecycle.owned_with_retained_data(*(m.resource_id for m in mounts))))
+    digest = ProductDescriptorCodec().encode_document(product).content_digest
+    material = replace(base, product=product,
+        reference=ProductReference(product.identity, ProductDescriptorDigest(digest)))
+
+    def request(operation, before, after):
+        effect = _request(operation(NodeTarget("api")), products=(material,))
+        return replace(effect, source=replace(effect.source, workspace_id=workspace,
+            plan_id="plan-" + after, base_graph_id=before, desired_graph_id=after))
+
+    start = request(StartNode, "empty", "deployed")
+    name, network = _container_name(start, "api"), _network_name(start, "docker")
+    labels = _runtime_labels(start, "docker")
+    targets = {_volume_name(start, "api", m.resource_id): m.target_path for m in mounts}
+    image = client.images.get(canonical)
+    resources = ConfigurationFixtureResources(client, workspace, image.id, image.id,
+        ownership_label=owner)
+    create_volume, create_container = client.volumes.create, client.containers.create
+    options = dict(read_only=True, cap_drop=["ALL"], security_opt=["no-new-privileges"])
+    created = {}
+    workloads = []
+
+    def volume(manager, *, name, labels):
+        assert manager.client is client and name in targets and name not in created
+        assert labels[owner] == workspace and labels["org.openj92.cpk.volume.kind"] == "retained-data"
+        obj = resources.create("volume", name, lambda: create_volume(name=name, labels=labels), labels=labels)
+        obj.reload()
+        assert obj.name == name and obj.attrs["Labels"] == labels
+        created[name] = (obj.attrs["CreatedAt"], labels)
+        return obj
+
+    def workload(manager, reference, **kwargs):
+        assert manager.client is client and reference == canonical and kwargs["name"] == name
+        assert kwargs["labels"][owner] == workspace and not workloads and created.keys() == targets.keys()
+        obj = resources.create("reader", name, lambda: create_container(reference,
+            **dict(kwargs, **options, command=["python", "-B", "-c", "import time; time.sleep(120)"])),
+            labels=kwargs["labels"])
+        workloads.append(obj)
+        return obj
+
+    interpreter = DockerRuntimeInterpreter(sdk)
+    try:
+        assert sdk.inspect_network(network) is None and sdk.inspect_container(name) is None
+        assert len(targets) == 2 and all(sdk.inspect_volume(v) is None for v in targets)
+        resources.create("network", network,
+            lambda: client.networks.create(network, internal=True, labels=labels), labels=labels)
+        with patch.object(type(client.volumes), "create", new=volume), \
+             patch.object(type(client.containers), "create", new=workload):
+            result = interpreter.execute(start)
+        assert result.kind is EffectResultKind.SUCCEEDED, result.descriptor()
+        writer, = workloads
+        writer.reload()
+        assert writer.status == "running" and writer.attrs["Image"] == image.id
+        assert {m["Name"]: m["Destination"] for m in writer.attrs["Mounts"]
+                if m["Type"] == "volume" and m["RW"]} == targets
+        markers = {path + "/marker": uuid4().hex for path in targets.values()}
+        for path, value in markers.items():
+            assert writer.exec_run(["python", "-B", "-c",
+                "import sys; open(sys.argv[1], 'x').write(sys.argv[2])", path, value]).exit_code == 0
+        for operation, action in ((StopNode, "stopped"), (RemoveNodeResource, "removed")):
+            outcome = interpreter.execute(request(operation, "deployed", "empty"))
+            assert outcome.kind is EffectResultKind.SUCCEEDED, outcome.descriptor()
+            assert outcome.evidence["action"] == action
+        assert sdk.inspect_container(name) is None
+        assert not client.containers.list(all=True, filters={"id": writer.id})
+        for key, identity in created.items():
+            attrs = client.volumes.get(key).attrs
+            assert (attrs["CreatedAt"], attrs["Labels"]) == identity
+            assert not client.containers.list(all=True, filters={"volume": key})
+        reader_name = workspace + "-reader"
+        reader = resources.create("reader", reader_name, lambda: create_container(
+            image.id, name=reader_name, network="none", labels={owner: workspace}, **options,
+            volumes={v: {"bind": path, "mode": "ro"} for v, path in targets.items()},
+            command=["python", "-B", "-c", "import json,sys; "
+                "assert all(open(p).read() == v for p,v in json.loads(sys.argv[1]).items())",
+                json.dumps(markers)]), labels={owner: workspace})
+        reader.start()
+        assert reader.wait(timeout=15)["StatusCode"] == 0
+        reader.reload()
+        assert {m["Name"]: m["Destination"] for m in reader.attrs["Mounts"]
+                if m["Type"] == "volume" and not m["RW"]} == targets
+    finally:
+        resources.cleanup()
+    print(json.dumps({"retained_teardown": "passed", "removed": 1,
+        "detached_volumes": len(created), "verified_markers": len(markers), "residue": "absent"}))
 
 
 def main() -> None:

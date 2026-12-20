@@ -12,3 +12,15 @@ replacement. Only the test workload’s command and hardening options are
 supplied by the fixture. The interpreter supplies the network configuration.
 This checks the adapter on a disposable daemon workspace. It does not certify
 an installed CPK run or public ingress.
+
+## Retained data after compute removal
+
+The same suite starts a disposable product with two named data mounts.
+The writer puts a distinct marker in each mount. The interpreter handles
+`StopNode` and `RemoveNodeResource` on the next plan. With the writer gone,
+the check compares each detached volume's name, creation time and ownership
+labels. A fresh, network-disabled reader mounts both read-only and verifies
+both markers. Only then does the suite report successful preservation and
+cleanup of its own test resources. This exercises the Docker boundary for
+[Core #2201](https://github.com/OpenJ92/control-plane-kit/issues/2201).
+Application backup consistency and route removal need separate evidence.
