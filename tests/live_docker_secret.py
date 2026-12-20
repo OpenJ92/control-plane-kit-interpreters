@@ -104,8 +104,9 @@ def main() -> None:
             assert container.attrs["Image"] == inspected.image_id
             assert container.attrs["Config"]["User"] == (user or inspected.configured_user)
             assert container.attrs["Mounts"][0]["RW"] is False
-        from live_docker_runtime_interpreter import run_environment_replacement
+        from live_docker_runtime_interpreter import run_environment_replacement, run_retained_teardown
         run_environment_replacement(client, sdk, canonical)
+        run_retained_teardown(client, sdk, canonical)
         from live_docker_configuration import run_configuration_witness
         run_configuration_witness(client, sdk, run_id, image_id, helper_image)
         from live_docker_installation import run_installation_witness
